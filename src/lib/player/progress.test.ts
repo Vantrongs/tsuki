@@ -6,6 +6,7 @@ import {
   getContinueWatchingPage,
   getEpisodeProgress,
   recordPlaybackProgress,
+  removeContinueWatching,
   type PlaybackProgress,
 } from "../db";
 import {
@@ -90,6 +91,7 @@ test("video restore clamps the target and stays clean through pause and disposal
   gate.handle("timeupdate", player);
   gate.handle("loadedmetadata", player);
   expect(player.currentTime).toBe(100);
+  gate.handle("seeking", player);
   player.currentTime = 99;
   gate.handle("pause", player);
   gate.handle("seeked", player);
@@ -128,6 +130,63 @@ test("an explicit seek back to a previously saved position commits again after a
   gate.handle("seeked", player);
   await awaitPendingProgressWrites();
   expect(commits).toEqual([at(25), at(25)]);
+});
+
+test.each(["seeked", "stop"] as const)(
+  "a slow seek keeps its start time through %s",
+  async (finish) => {
+    const writer = new ProgressWriter(() => anime, source, recordPlaybackProgress);
+    const gate = new VideoProgressGate(writer, 0);
+    const player = { ...video(), currentTime: 25, seeking: true };
+    gate.handle("seeking", player);
+    await awaitPendingProgressWrites();
+    expect(await getEpisodeProgress(anime.id, 1)).toBeUndefined();
+    spyOn(Date, "now").mockReturnValue(200);
+    await recordPlaybackProgress(anime, {
+      ...source,
+      positionSec: 70,
+      durationSec: 100,
+      completed: false,
+    });
+    await removeContinueWatching(anime.id);
+    spyOn(Date, "now").mockReturnValue(300);
+    if (finish === "seeked") {
+      player.seeking = false;
+      player.paused = false;
+      gate.handle("timeupdate", player);
+      gate.handle("seeked", player);
+    } else {
+      gate.sampleBeforeStop(player);
+      writer.dispose();
+    }
+    await awaitPendingProgressWrites();
+    expect((await getEpisodeProgress(anime.id, 1))?.positionSec).toBe(70);
+    expect((await getContinueWatchingPage(1, 1)).entries).toEqual([]);
+    if (finish === "seeked") {
+      player.currentTime = 10;
+      gate.handle("seeking", player);
+      spyOn(Date, "now").mockReturnValue(400);
+      gate.handle("seeked", player);
+      await awaitPendingProgressWrites();
+      expect(await getEpisodeProgress(anime.id, 1)).toMatchObject({
+        positionSec: 10,
+        updatedAt: 300,
+      });
+      expect((await getContinueWatchingPage(1, 1)).entries[0].positionSec).toBe(10);
+    }
+  },
+);
+
+test("teardown saves a pending seek to the same position with its original timestamp", async () => {
+  const { writer, commits } = playback();
+  const gate = new VideoProgressGate(writer, 0);
+  const player = video();
+  gate.handle("seeking", player);
+  spyOn(Date, "now").mockReturnValue(300);
+  gate.sampleBeforeStop(player);
+  writer.dispose();
+  await awaitPendingProgressWrites();
+  expect(commits).toEqual([{ ...at(0), recordedAt: 100 }]);
 });
 
 test("a no-op restore allows a final sample before teardown", async () => {
@@ -228,6 +287,27 @@ test("Kodik ignores stale positions, recovers from ignored seeks and keeps durat
   await awaitPendingProgressWrites();
   expect(commits).toEqual([at(4), { ...at(100), completed: true }]);
 });
+
+test.each([2, 24])(
+  "after a timeout at zero, distinguish playback from a late restore at %i",
+  async (positionSec) => {
+    const clock = spyOn(performance, "now").mockReturnValue(0);
+    const { writer, commits } = playback();
+    const gate = new EmbedProgressGate(writer, 25, "kodik");
+    const send = mock();
+    gate.handle({ type: "play" }, send);
+    clock.mockReturnValue(3000);
+    gate.handle({ type: "time", positionSec: 0, durationSec: 100 }, send);
+    gate.handle({ type: "time", positionSec }, send);
+    gate.handle({ type: "pause" }, send);
+    await awaitPendingProgressWrites();
+    expect(commits).toEqual(positionSec === 2 ? [at(2)] : []);
+    gate.handle({ type: "time", positionSec: 25 }, send);
+    writer.dispose();
+    await awaitPendingProgressWrites();
+    expect(commits.at(-1)).toEqual(at(25));
+  },
+);
 
 test("fresh embeds ignore start jitter and track movement in both directions", async () => {
   const { writer, commits } = playback();
@@ -389,21 +469,24 @@ test("late Kodik duration cannot overwrite a newer seek from another tab", async
   expect(await getEpisodeProgress(anime.id, 1)).toMatchObject({ positionSec: 40, updatedAt: 200 });
 });
 
-test("duration after ended preserves explicit completion and the action time", async () => {
-  const { writer, commits } = playback();
-  const gate = new EmbedProgressGate(writer, 0, "kodik");
-  const send = mock();
-  gate.handle({ type: "time", positionSec: 40 }, send);
-  gate.handle({ type: "ended" }, send);
-  await awaitPendingProgressWrites();
-  const end = { ...at(40), completed: true };
-  expect(commits).toEqual([{ ...end, durationSec: null }]);
-  spyOn(Date, "now").mockReturnValue(300);
-  gate.handle({ type: "time", durationSec: 100 }, send);
-  writer.dispose();
-  await awaitPendingProgressWrites();
-  expect(commits.at(-1)).toEqual(end);
-});
+test.each(["pause", "ended"] as const)(
+  "duration after %s immediately updates completion at the original action time",
+  async (type) => {
+    const { writer, commits } = playback();
+    const gate = new EmbedProgressGate(writer, 0, "kodik");
+    const send = mock();
+    const positionSec = type === "ended" ? 40 : 95;
+    gate.handle({ type: "time", positionSec }, send);
+    gate.handle({ type }, send);
+    await awaitPendingProgressWrites();
+    const end = { ...at(positionSec), completed: true };
+    expect(commits).toEqual([{ ...end, durationSec: null, completed: type === "ended" }]);
+    spyOn(Date, "now").mockReturnValue(300);
+    gate.handle({ type: "time", durationSec: 100 }, send);
+    await awaitPendingProgressWrites();
+    expect(commits.at(-1)).toEqual(end);
+  },
+);
 
 test("tsuki-v1 updates completion once when duration arrives at the same position", async () => {
   const { writer, commits } = playback();

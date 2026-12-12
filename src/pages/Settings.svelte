@@ -23,8 +23,13 @@
   async function save(field: Field) {
     const draft = drafts[field];
     if (!draft) return;
-    await settingsStore.update({ [field]: draft.value.trim() });
-    if (drafts[field] === draft) delete drafts[field];
+    try {
+      await settingsStore.update({ [field]: draft.value.trim() });
+    } catch {
+      // The store exposes the failure in the settings alert.
+    } finally {
+      if (drafts[field] === draft) delete drafts[field];
+    }
   }
 
   let reveal = $state(false);
@@ -60,6 +65,9 @@
 
 <div class="mx-auto max-w-2xl">
   <h1>Settings</h1>
+  {#if settingsStore.error}
+    <p role="alert" class="mt-4 text-sm text-rose-700 dark:text-rose-300">{settingsStore.error}</p>
+  {/if}
   <section class="mt-9" aria-labelledby="appearance">
     <h2 id="appearance" class="text-xl font-semibold">Appearance &amp; Behavior</h2>
     <div class="mt-3 divide-y divide-neutral-200 dark:divide-neutral-800">

@@ -36,6 +36,18 @@ test("accepts v1 with local development URLs, wildcards, settings and SRI", () =
   expect(validateManifestV1(local)).toEqual({ ok: true, manifest: local });
 });
 
+test("embed capability requires at least one permitted origin", () => {
+  const embed = { ...manifest, capabilities: ["source:stream", "source:embed"] };
+  for (const permissions of [manifest.permissions, { hosts: [], embedOrigins: [] }]) {
+    expect(validateManifestV1({ ...embed, permissions })).toEqual({
+      ok: false,
+      error: "Invalid manifest permissions.embedOrigins",
+    });
+  }
+  const permissions = { hosts: [], embedOrigins: ["https://embed.test"] };
+  expect(validateManifestV1({ ...embed, permissions }).ok).toBe(true);
+});
+
 test("rejects malformed or partial manifests", () => {
   for (const invalid of [null, [], 1, "source", {}, { schemaVersion: 1 }]) {
     expect(validateManifestV1(invalid).ok).toBe(false);

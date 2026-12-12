@@ -47,7 +47,7 @@ export async function resolve(request, ctx) {
   const isNyaa =
     url.hostname === "nyaa.si" ||
     url.searchParams.get("page") === "rss" ||
-    /^\/nyaa(?:\/|$)/i.test(url.pathname);
+    /^\/(?:nyaa|rss)(?:\/|$)/i.test(url.pathname);
   if (isNyaa) {
     url.searchParams.set("page", "rss");
     url.searchParams.set("m", "1");

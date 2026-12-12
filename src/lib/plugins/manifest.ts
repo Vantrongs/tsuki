@@ -133,9 +133,11 @@ export function validateManifestV1(
     !permissions.hosts.every(originPattern)
   )
     return invalid("permissions.hosts");
+  const { embedOrigins } = permissions;
   if (
-    permissions.embedOrigins !== undefined &&
-    (!strings(permissions.embedOrigins) || !permissions.embedOrigins.every(originPattern))
+    (embedOrigins !== undefined &&
+      (!strings(embedOrigins) || !embedOrigins.every(originPattern))) ||
+    (input.capabilities.includes("source:embed") && !embedOrigins?.length)
   ) {
     return invalid("permissions.embedOrigins");
   }

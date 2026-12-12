@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { mockAniList } from "./anilist";
 
@@ -97,6 +98,70 @@ test("opaque worker enforces connect-src and broker permissions and cleans up", 
   await expect(page.locator("iframe")).toHaveCount(0);
 });
 
+test("returning from Home hides removed extensions through a delayed read, failure and retry", async ({
+  page,
+  context,
+}) => {
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
+  await mockAniList(page);
+  await install(page, "export function resolve() { return []; }");
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.getByLabel("Search anime")).toBeVisible();
+  const other = await context.newPage();
+  await other.goto("/#/extensions");
+  other.once("dialog", (dialog) => dialog.accept());
+  await other.getByRole("button", { name: "Remove" }).click();
+  await expect(other.getByText(/No extensions installed/)).toBeVisible();
+  await install(other, "export {}", { ...manifest, id: "new", name: "Replacement" });
+  await page.evaluate(() => {
+    const getAll = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function (...args) {
+      const request = getAll.apply(this, args);
+      if (this.name !== "plugins") return request;
+      IDBObjectStore.prototype.getAll = getAll;
+      request.addEventListener(
+        "success",
+        (event) => {
+          event.stopImmediatePropagation();
+          window.addEventListener(
+            "release",
+            () => {
+              Object.defineProperty(request, "error", {
+                value: new Error("Extension read failed"),
+              });
+              request.dispatchEvent(new Event("error"));
+            },
+            { once: true },
+          );
+          document.title = "Plugin read held";
+        },
+        { once: true },
+      );
+      return request;
+    };
+  });
+  await page.getByLabel("Search anime").fill("86");
+  await page.getByTitle("Exact ID").click();
+  await expect(page).toHaveTitle("Plugin read held");
+  const sources = page.getByRole("group", { name: "Playback source" });
+  await expect(sources.getByRole("button")).toHaveText(["Direct Magnet / Stream"]);
+  await page.evaluate(() => window.dispatchEvent(new Event("release")));
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Extension read failed");
+  await expect(sources.getByRole("button")).toHaveText(["Direct Magnet / Stream"]);
+  const url = "https://video.test/direct.mp4";
+  await page.route(url, () => {});
+  await page.getByLabel("Magnet or stream URL").fill(url);
+  await page.getByRole("button", { name: "Load stream" }).click();
+  await expect(page.locator("video")).toHaveAttribute("src", url);
+  await alert.getByRole("button", { name: "Retry" }).click();
+  await expect(sources.getByRole("button")).toHaveText(["Replacement", "Direct Magnet / Stream"]);
+  await expect(alert).toHaveCount(0);
+  await expect(page.locator("video")).toHaveAttribute("src", url);
+  expect(errors).toEqual([]);
+});
+
 test("failed toggle rolls back and the next attempt succeeds", async ({ page }) => {
   await install(page, "export {}");
   await page.evaluate(() => {
@@ -186,6 +251,41 @@ test("uncommitted settings survive an earlier save and another tab's changes", a
   await other.getByLabel("History Page Size").selectOption("12");
   await expect(page.getByLabel("History Page Size")).toHaveValue("12");
   for (const name of fields) await expect(page.getByLabel(name)).toHaveValue("https://draft.test");
+});
+
+test("a failed networking save reverts only the submitted draft", async ({ page, context }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
+  await page.goto("/#/settings");
+  const other = await context.newPage();
+  await other.goto("/#/settings");
+  const field = page.getByLabel("Webtor base URL");
+  await field.fill("https://saved.test");
+  await field.blur();
+  await expect(other.getByLabel("Webtor base URL")).toHaveValue("https://saved.test");
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === "settings")
+        throw new Error("Write refused for " + args[0].value.webtorBaseUrl);
+      return put.apply(this, args);
+    };
+  });
+  await field.fill("https://rejected.test");
+  await field.blur();
+  await expect(page.getByRole("alert")).toContainText("Write refused for https://rejected.test");
+  await expect(field).toHaveValue("https://saved.test");
+  await field.fill("https://rejected-again.test");
+  await field.evaluate((input: HTMLInputElement) => {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.value = "https://newer.test";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(page.getByRole("alert")).toContainText(
+    "Write refused for https://rejected-again.test",
+  );
+  await expect(field).toHaveValue("https://newer.test");
+  expect(errors).toEqual([]);
 });
 
 async function historyDatabase(page: Page) {
@@ -680,6 +780,60 @@ test("a stale extension settings form reports a conflict and reloads the updated
   await other.locator("summary").click();
   await expect(other.getByLabel("Language")).toHaveValue("fr");
   await expect(other.getByLabel("Extra")).toHaveValue("added");
+});
+
+test("Kodik keeps the chosen translation across selector and embedded episode changes", async ({
+  page,
+}) => {
+  await mockAniList(page);
+  const code = await readFile(new URL("../plugins/kodik/index.ts", import.meta.url), "utf8");
+  const plugin = {
+    ...manifest,
+    id: "kodik",
+    name: "Kodik",
+    capabilities: ["source:embed"],
+    permissions: { hosts: ["https://kodikapi.com"], embedOrigins: ["https://kodik.info"] },
+    settingsSchema: [{ key: "token", label: "Token", type: "secret", default: "test" }],
+  };
+  await install(page, code, plugin);
+  const results = [1, 2].map((id) => ({
+    translation: { id, title: "Dub " + id },
+    link: "https://kodik.info/dub/" + id,
+    type: "anime-serial",
+    last_episode: id === 2 ? 3 : 4,
+  }));
+  await page.route("https://kodikapi.com/search?*", (route) =>
+    route.fulfill({ json: { results } }),
+  );
+  await page.route("https://kodik.info/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<body>Playing</body>" }),
+  );
+  await page.goto("/#/anime/21");
+  const kodik = page.getByRole("button", { name: "Kodik" });
+  await kodik.click();
+  const release = page.getByLabel("Release");
+  const frame = page.locator("iframe[title]");
+  await expect(release).toHaveValue("kodik-1");
+  await release.selectOption("kodik-2");
+  await expect(frame).toHaveAttribute("src", "https://kodik.info/dub/2?episode=1");
+  await page.getByRole("button", { name: /^Episode 2\b/ }).click();
+  await expect(frame).toHaveAttribute("src", "https://kodik.info/dub/2?episode=2");
+  await expect(release).toHaveValue("kodik-2");
+  await frame
+    .contentFrame()
+    .locator("body")
+    .evaluate(() =>
+      parent.postMessage({ key: "kodik_player_current_episode", value: { episode: 3 } }, "*"),
+    );
+  await expect(page).toHaveURL("/#/anime/21?ep=3");
+  await expect(frame).toHaveAttribute("src", "https://kodik.info/dub/2?episode=3");
+  await expect(release).toHaveValue("kodik-2");
+  await page.getByRole("button", { name: /^Episode 4\b/ }).click();
+  await expect(frame).toHaveAttribute("src", "https://kodik.info/dub/1?episode=4");
+  await page.getByRole("button", { name: "Direct Magnet / Stream" }).click();
+  await page.getByRole("button", { name: /^Episode 1\b/ }).click();
+  await kodik.click();
+  await expect(frame).toHaveAttribute("src", "https://kodik.info/dub/1?episode=1");
 });
 
 for (const bridge of ["tsuki-v1", "kodik"]) {

@@ -14,6 +14,7 @@ import type {
 import {
   ProgressWriter,
   VideoProgressGate,
+  videoProgressEvents,
   EmbedProgressGate,
   awaitPendingProgressWrites,
   type Progress,
@@ -136,14 +137,14 @@ export class PlayerSession {
     this.error = message.trim() || "Playback failed.";
   }
 
-  retry(input: string) {
+  retry(input: string, preferredEmbedId: string | null) {
     if (this.file) this.chooseFile(this.file);
     else if (this.option && (this.plugin || this.#torrent)) this.select(this.option);
     else if (!this.plugin) this.direct(input);
-    else this.resolve();
+    else this.resolve(preferredEmbedId);
   }
 
-  resolve() {
+  resolve(preferredEmbedId: string | null) {
     const plugin = this.plugin;
     if (!plugin) return;
     this.options = [];
@@ -162,7 +163,10 @@ export class PlayerSession {
       if (!options.length)
         throw new Error("No releases found for this episode. Try another source.");
       this.options = options;
-      await this.#open(options[0], signal);
+      const preferred =
+        preferredEmbedId &&
+        options.find((option) => option.id === preferredEmbedId && option.source.kind === "embed");
+      await this.#open(preferred || options[0], signal);
     });
   }
 
@@ -314,7 +318,7 @@ export class PlayerSession {
     const gate = this.#videoGate;
     if (signal.aborted || source.kind === "embed" || !gate) return;
     this.#video = video;
-    for (const name of ["loadedmetadata", "timeupdate", "pause", "ended", "seeked"] as const) {
+    for (const name of videoProgressEvents) {
       video.addEventListener(name, () => gate.handle(name, video), { signal });
     }
     video.addEventListener(

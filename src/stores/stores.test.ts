@@ -71,6 +71,54 @@ test("creating the settings row excludes failed edits and keeps pending changes 
   expect(settingsStore.settings).toEqual(saved);
 });
 
+test("failed networking writes leave newer edits visible and roll back to the saved URL", async () => {
+  const webtorBaseUrl = "https://saved.test";
+  await settingsStore.update({ webtorBaseUrl });
+  const first = Promise.withResolvers<Settings>();
+  const second = Promise.withResolvers<Settings>();
+  spyOn(db, "saveSettings").mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const a = settingsStore.update({ webtorBaseUrl: "https://rejected.test" });
+  const b = settingsStore.update({ webtorBaseUrl: "https://newer.test" });
+  first.reject(new Error("quota"));
+  await expect(a).rejects.toThrow("quota");
+  expect(settingsStore.settings.webtorBaseUrl).toBe("https://newer.test");
+  second.reject(new Error("quota"));
+  await expect(b).rejects.toThrow("quota");
+  expect(settingsStore.settings.webtorBaseUrl).toBe(webtorBaseUrl);
+  expect(settingsStore.error).toBe("quota");
+});
+
+test("plugin readers share one subscription and require fresh data after the last disconnect", async () => {
+  const read = Promise.withResolvers<InstalledPluginRecord[]>();
+  const pending = Promise.withResolvers<InstalledPluginRecord[]>();
+  const list = spyOn(db, "listPlugins")
+    .mockReturnValueOnce(read.promise)
+    .mockReturnValueOnce(pending.promise);
+  const unsubscribe = mock();
+  const subscribe = spyOn(db, "onChange").mockReturnValue(unsubscribe);
+  const leaveFirst = pluginsStore.connect();
+  const leaveSecond = pluginsStore.connect();
+  expect(subscribe).toHaveBeenCalledTimes(1);
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(pluginsStore.ready).toBe(false);
+  read.resolve([]);
+  await read.promise;
+  expect(pluginsStore.ready).toBe(true);
+  leaveFirst();
+  expect(pluginsStore.ready).toBe(true);
+  expect(unsubscribe).not.toHaveBeenCalled();
+  leaveSecond();
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
+  expect(pluginsStore.ready).toBe(false);
+  const leave = pluginsStore.connect();
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(pluginsStore.ready).toBe(false);
+  leave();
+  pending.resolve([]);
+  await pending.promise;
+  expect(pluginsStore.ready).toBe(false);
+});
+
 test("a failed plugin install cannot suppress a successful install's snapshot", async () => {
   const plugin = { id: "installed", enabled: true } as InstalledPluginRecord;
   const read = Promise.withResolvers<InstalledPluginRecord[]>();

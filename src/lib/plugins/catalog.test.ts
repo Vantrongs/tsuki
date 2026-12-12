@@ -44,6 +44,21 @@ test("preserves order and reports invalid and duplicate catalog entries", async 
   ]);
 });
 
+test("catalog skips embed providers missing usable origins and keeps a valid entry", async () => {
+  const embed: PluginManifestV1 = { ...manifest, capabilities: ["source:embed"] };
+  const valid = { ...embed, permissions: { hosts: [], embedOrigins: ["https://embed.test"] } };
+  spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json([embed, { ...embed, permissions: { hosts: [], embedOrigins: [] } }, valid]),
+  );
+  expect(await fetchCatalog(url, signal)).toEqual({
+    manifests: [valid],
+    warnings: [
+      "Entry 1 — Invalid manifest permissions.embedOrigins",
+      "Entry 2 — Invalid manifest permissions.embedOrigins",
+    ],
+  });
+});
+
 test("rejects malformed catalog JSON and raw JS imports", async () => {
   spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ plugins: {} }))
@@ -134,20 +149,25 @@ async function reference(id: string) {
   }
 }
 
-test.each([undefined, "https://localhost/nyaa?page=rss&c=1_2", "https://localhost/nyaa"])(
+test.each([
+  undefined,
+  "https://localhost/nyaa?page=rss&c=1_2",
+  "https://localhost/nyaa",
+  "https://localhost/rss/nyaa",
+])(
   "Nyaa requests magnets and sends the hash to Webtor without a torrent download (%p)",
   async (endpoint) => {
     const resolve = await reference("nyaa-torznab");
     const hash = "a".repeat(40);
     const nyaa = await resolve(
-      endpoint ? { endpoint } : {},
+      endpoint ? { endpoint, apiKey: "torznab-only" } : {},
       new Response(`<rss><channel><item>
     <title><![CDATA[A & B 03 [1080p]]]></title>
     <link>https://nyaa.si/download/123.torrent</link>
     <nyaa:infoHash>${hash}</nyaa:infoHash><nyaa:seeders>42</nyaa:seeders>
   </item></channel></rss>`),
     );
-    expect(nyaa.url.pathname).toBe("/nyaa");
+    expect(nyaa.url.pathname).toBe(endpoint ? new URL(endpoint).pathname : "/nyaa");
     expect(Object.fromEntries(nyaa.url.searchParams)).toEqual({
       page: "rss",
       c: "1_2",
@@ -235,6 +255,22 @@ test("private Torznab prefers HTTPS downloads, then explicit magnets, then hashe
     { kind: "torrent", url: "https://files.test/2.torrent" },
     { kind: "magnet", uri: "magnet:?xt=urn:btih:" + hash },
   ]);
+});
+
+test("Kodik translation IDs follow the dub when episode results change order", async () => {
+  const resolve = await reference("kodik");
+  const results = [1, 2].map((id) => ({
+    translation: { title: "Dub " + id, id },
+    type: "anime-serial",
+    link: "https://kodik.info/dub/" + id,
+  }));
+  const settings = { token: "test" };
+  const first = await resolve(settings, Response.json({ results }), 1);
+  const next = await resolve(settings, Response.json({ results: results.reverse() }), 2);
+  expect(next.options[0]).toMatchObject({
+    id: first.options[1].id,
+    source: { kind: "embed", url: "https://kodik.info/dub/2?episode=2" },
+  });
 });
 
 test("reference Kodik resolver requires a token and selects the episode once per dub", async () => {

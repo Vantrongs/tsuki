@@ -24,8 +24,9 @@ const patterns = [
   /(?:^|[^a-z0-9])s\d+[ ._-]*e(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)/,
   /(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]*(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)/,
   /[-–—]\s*(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)/,
-  /(?:^|[ ._[(])(?<!\d\.)(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)(?=$|[ ._\])])/,
+  /\[(\d{1,4})(?:v\d+)?\](?![a-z0-9]|[.,]\d)/,
 ];
+const bareNumber = /(?:^|[ ._[(])(?<!\d\.)(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)(?=$|[ ._\])])/g;
 
 function episodeMatch(path: string) {
   const name = stem(path);
@@ -37,13 +38,18 @@ function episodeMatch(path: string) {
     .replace(/\[[a-f\d]{8}\]|\b\d{3,4}x\d{3,4}\b|\b(?:19|20)\d{2}\b|\bseason[ ._-]*\d+\b/g, " ")
     .replace(/(?:aac|ddp?|flac|ac3|\b)[257]\.[01](?:ch)?\b/g, " ")
     .replace(/\b(?:x|h\.?)(?:264|265)\b|\b\d+[ -]?bit\b|\b\d{3,4}[pi]\b/g, " ");
-  if (/(?:^|[^a-z0-9])(?:s\d+[ ._-]*e|episode|ep|e)[ ._-]*\d+[.,]\d|[-–—]\s*\d+[.,]\d/.test(clean))
+  if (
+    /(?:^|[^a-z0-9])(?:s\d+[ ._-]*e|episode|ep|e)[ ._-]*\d+[.,]\d|[-–—]\s*\d+[.,]\d|\[\d+[.,]\d+(?:v\d+)?\]/.test(
+      clean,
+    )
+  )
     return null;
   for (const [rank, pattern] of patterns.entries()) {
     const match = clean.match(pattern);
     if (match) return { episode: Number(match[1]), rank };
   }
-  return null;
+  const last = [...clean.matchAll(bareNumber)].at(-1);
+  return last ? { episode: Number(last[1]), rank: patterns.length } : null;
 }
 
 export function extractEpisodeNumberFromFilename(path: string): number | null {
@@ -125,7 +131,7 @@ export function matchingSubtitles(
     if (videoSeason !== null && subSeason !== null && videoSeason !== subSeason) return false;
     const sub = stem(path);
     if (sub === base) return true;
-    if (sub.startsWith(base + ".")) return !/^\d/.test(sub.slice(base.length + 1));
+    if (sub.startsWith(base + ".")) return !/^\d+(?:[._\s-]|$)/.test(sub.slice(base.length + 1));
     return episode !== null && episode === extractEpisodeNumberFromFilename(path);
   });
 }

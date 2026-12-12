@@ -20,17 +20,16 @@ function escapeVtt(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
+const blankLines = /\n(?:[ \t]*\n)+/g;
+
 function cue(start: ReturnType<typeof timestamp>, end: ReturnType<typeof timestamp>, text: string) {
-  const payload = text.trim().replace(/\n(?:[ \t]*\n)+/g, "\n");
+  const payload = text.trim().replace(blankLines, "\n");
   if (!payload) throw new Error("Empty subtitle cue.");
   return start.label + " --> " + end.label + "\n" + payload;
 }
 
 export function srtToVtt(input: string) {
-  const blocks = input
-    .trim()
-    .replace(/\r\n?/g, "\n")
-    .split(/\n[ \t]*\n+/);
+  const blocks = input.trim().replace(/\r\n?/g, "\n").split(blankLines);
   return webVtt(
     blocks.map((block) => {
       const lines = block.split("\n");

@@ -23,10 +23,11 @@
   } = $props();
 
   let pluginId = $state<string | null>(null);
+  let preferredEmbedId = $state<string | null>(null);
   let input = $state("");
   let session = $state.raw<PlayerSession>();
   const animeId = $derived(anime.id);
-  const plugins = $derived(pluginsStore.enabledPlugins);
+  const plugins = $derived(pluginsStore.ready ? pluginsStore.enabledPlugins : []);
   const selected = $derived(
     plugins.find((plugin) => plugin.id === pluginId && !missingMal(plugin)) ?? null,
   );
@@ -58,6 +59,12 @@
   }
 
   $effect.pre(() => {
+    void animeId;
+    void sourceId;
+    preferredEmbedId = null;
+  });
+
+  $effect.pre(() => {
     // Cross-tab hydration replaces records even when the active source is unchanged.
     void animeId;
     void episode;
@@ -69,7 +76,7 @@
       () => new PlayerSession(anime, episode, selected, onProgress, onEpisodeChange),
     );
     session = current;
-    untrack(() => current.resolve());
+    untrack(() => current.resolve(preferredEmbedId));
     return () => current.dispose();
   });
 
@@ -102,6 +109,15 @@
     </button>
   </div>
 
+  {#if pluginsStore.error}
+    <p role="alert" class="text-rose-700 dark:text-rose-300">
+      Could not load extensions. {pluginsStore.error}
+      <button type="button" class="ml-2 underline" onclick={() => pluginsStore.hydrate()}
+        >Retry</button
+      >
+    </p>
+  {/if}
+
   {#if session}
     {@const player = session}
     {#if !selected}
@@ -133,7 +149,9 @@
           value={player.option?.id ?? ""}
           onchange={(event) => {
             const option = player.options.find((item) => item.id === event.currentTarget.value);
-            if (option) player.select(option);
+            if (!option) return;
+            preferredEmbedId = option.source.kind === "embed" ? option.id : null;
+            player.select(option);
           }}
         >
           {#if !player.option}<option value="" disabled>Choose a release</option>{/if}
@@ -174,7 +192,11 @@
       >
         <p class="wrap-anywhere">{player.error}</p>
         <div class="flex flex-wrap items-center gap-4">
-          <button type="button" class={action} onclick={() => player.retry(input)}>
+          <button
+            type="button"
+            class={action}
+            onclick={() => player.retry(input, preferredEmbedId)}
+          >
             <Icon name="refresh" size={16} /> Retry
           </button>
           <a class="underline" href="#/settings">Webtor settings</a>

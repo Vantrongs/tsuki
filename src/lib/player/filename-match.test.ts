@@ -16,6 +16,10 @@ function file(path: string): WebtorFileItem {
 test.each([
   ["[SubsPlease] Frieren - 12 (1080p).mkv", 12],
   ["[Erai-raws] 86 - 09v2 [720p][A1B2C3D4].mkv", 9],
+  ["[Group] Mob Psycho 100 [01].mkv", 1],
+  ["[Group] 86 [01].mkv", 1],
+  ["Show 2 [01v2].mkv", 1],
+  ["Mob Psycho 100 01.mkv", 1],
   ["[EMBER] Title S01E11 [1080p] [HEVC].mkv", 11],
   ["[Group] Show - 12v2 (x265 10bit).mp4", 12],
   ["Season 5/E12.webm", 12],
@@ -76,6 +80,7 @@ test("checks season directories before matching identical stems or episode numbe
 
 test.each([
   "Show 2 - 12.5.mkv",
+  "[Group] Mob Psycho 100 [12.5].mkv",
   "Show 2 - 12.5.en.ass",
   "Show 2 S01E12.5.mkv",
   "Show 2 ep 12.5.mkv",
@@ -89,6 +94,14 @@ test.each([
   "12,5.mkv",
 ])("ignores fractional episode %s", (path) => {
   expect(extractEpisodeNumberFromFilename(path)).toBeNull();
+});
+
+test("sidecar quality suffixes are distinct from fractional episodes", () => {
+  const subs = ["1080p.en", "720p.en", "10bit.en"].map((suffix) =>
+    file("Show.S01E01." + suffix + ".srt"),
+  );
+  const others = ["5", "5.en", "5-en"].map((suffix) => file("Show.S01E01." + suffix + ".srt"));
+  expect(matchingSubtitles([...subs, ...others], file("Show.S01E01.mkv"))).toEqual(subs);
 });
 
 test("fractional sidecars never match by stem or episode", () => {

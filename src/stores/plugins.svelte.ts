@@ -5,21 +5,41 @@ import { StorageState } from "./storage-state.svelte";
 class PluginsStore extends StorageState {
   plugins = $state.raw<InstalledPluginRecord[]>([]);
   enabledPlugins = $derived(this.plugins.filter((plugin) => plugin.enabled));
+  ready = $state(false);
+  #connections = 0;
+  #unsubscribe?: () => void;
 
   connect() {
-    const unsubscribe = db.onChange("plugins", () => this.hydrate());
-    void this.hydrate();
-    return unsubscribe;
+    if (this.#connections++ === 0) {
+      this.ready = false;
+      this.#unsubscribe = db.onChange("plugins", () => this.hydrate());
+      void this.hydrate();
+    }
+    return () => {
+      if (--this.#connections === 0) {
+        this.#unsubscribe?.();
+        this.#unsubscribe = undefined;
+        this.ready = false;
+      }
+    };
   }
 
   hydrate() {
+    return this.#read().catch((error) => {
+      if (this.error) this.ready = false;
+      console.error("Could not load extensions", error);
+    });
+  }
+
+  #read() {
     return this.load(db.listPlugins(), (records) => {
       this.plugins = records;
+      this.ready = this.#connections > 0;
     });
   }
 
   #write(request: Promise<void>) {
-    return this.mutate(request, () => this.hydrate());
+    return this.mutate(request, () => this.#read());
   }
 
   install(record: InstalledPluginRecord) {
@@ -38,7 +58,7 @@ class PluginsStore extends StorageState {
     return this.#write(
       request.catch(async (error) => {
         // The card can outlive its installation without BroadcastChannel.
-        await this.hydrate();
+        await this.#read();
         throw error;
       }),
     );
@@ -57,7 +77,7 @@ class PluginsStore extends StorageState {
       await db.updatePluginSettings(id, expectedUpdatedAt, $state.snapshot(settings));
     } finally {
       // A stale form must also see the current schema when BroadcastChannel is unavailable.
-      await this.hydrate();
+      await this.#read();
     }
   }
 

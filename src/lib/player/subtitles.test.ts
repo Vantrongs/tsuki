@@ -11,6 +11,14 @@ test("SRT keeps multiline text, punctuation and cue boundaries", () => {
   );
 });
 
+test.each(["\n \n \n", "\n\n \n", "\n\t\n \n\t\n"])(
+  "SRT treats repeated blank lines as one separator (%p)",
+  (separator) => {
+    const cues = ["1\n00:00:00,000 --> 00:00:01,000\nA", "2\n00:00:01,000 --> 00:00:02,000\nB"];
+    expect(srtToVtt(cues.join(separator))).toBe(srtToVtt(cues.join("\n\n")));
+  },
+);
+
 test("SRT keeps simple formatting and escapes literal WebVTT markup", () => {
   const text = "<b>2 < 3</b> and <i>5 > 4</i> & <hero> <u>&lt;</u>";
   expect(srtToVtt("00:00:00,000 --> 00:00:01,000\n" + text)).toEndWith(

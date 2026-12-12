@@ -129,6 +129,15 @@ export class ProgressWriter {
   }
 }
 
+export const videoProgressEvents = [
+  "loadedmetadata",
+  "timeupdate",
+  "pause",
+  "ended",
+  "seeking",
+  "seeked",
+] as const;
+
 type Video = Pick<
   HTMLVideoElement,
   "currentTime" | "duration" | "paused" | "seeking" | "readyState"
@@ -140,6 +149,7 @@ type VideoState =
 
 export class VideoProgressGate {
   #state: VideoState;
+  #seekStartedAt: number | null = null;
 
   constructor(
     private readonly writer: ProgressWriter,
@@ -149,8 +159,12 @@ export class VideoProgressGate {
       resumeAt > 0 ? { phase: "pending", target: resumeAt } : { phase: "ready", lastTime: 0 };
   }
 
-  handle(event: "loadedmetadata" | "seeked" | "timeupdate" | "pause" | "ended", video: Video) {
+  handle(event: (typeof videoProgressEvents)[number], video: Video) {
     const state = this.#state;
+    if (event === "seeking") {
+      if (state.phase === "ready") this.#seekStartedAt = Date.now();
+      return;
+    }
     const time = video.currentTime;
     if (video.readyState < 1 || !Number.isFinite(time)) return;
     if (event === "loadedmetadata") {
@@ -176,7 +190,13 @@ export class VideoProgressGate {
       return;
     }
     if (event === "timeupdate") {
-      if (video.paused || video.seeking || state.phase === "pending") return;
+      if (
+        video.paused ||
+        video.seeking ||
+        this.#seekStartedAt !== null ||
+        state.phase === "pending"
+      )
+        return;
       if (
         state.phase === "seeking"
           ? Math.abs(time - state.target) <= videoTolerance
@@ -186,32 +206,40 @@ export class VideoProgressGate {
     }
     if (event === "pause") {
       if (state.phase !== "ready") return;
-      if (time === state.lastTime) return this.writer.flush();
+      if (time === state.lastTime || this.#seekStartedAt !== null) return this.writer.flush();
     }
+    const recordedAt = this.#seekStartedAt ?? Date.now();
+    this.#seekStartedAt = null;
     this.#state = { phase: "ready", lastTime: time };
     this.writer.record(
-      sample(time, Number.isFinite(video.duration) ? video.duration : null, event === "ended"),
+      sample(
+        time,
+        Number.isFinite(video.duration) ? video.duration : null,
+        event === "ended",
+        recordedAt,
+      ),
       event !== "timeupdate",
     );
   }
 
   sampleBeforeStop(video: Video) {
-    if (this.#state.phase === "ready" && video.currentTime !== this.#state.lastTime) {
-      this.handle("pause", video);
-    }
+    if (this.#state.phase !== "ready") return;
+    if (video.seeking || this.#seekStartedAt !== null) this.handle("seeked", video);
+    else if (video.currentTime !== this.#state.lastTime) this.handle("pause", video);
   }
 }
 
 type EmbedState =
   | { phase: "awaiting-ready"; target: number }
   | { phase: "awaiting-seek"; target: number; startedAt: number }
-  | { phase: "at-restored"; baseline: number }
+  | { phase: "at-restored"; baseline: number; restoreTarget?: number }
   | {
       phase: "tracking";
       lastPosition: number;
       lastDuration: number | null;
       recordedAt: number;
       ended: boolean;
+      flushed: boolean;
     };
 
 export class EmbedProgressGate {
@@ -237,6 +265,7 @@ export class EmbedProgressGate {
       lastDuration: this.#durationSec,
       recordedAt: progress.recordedAt,
       ended,
+      flushed: ended,
     };
     this.writer.record(progress, ended);
   }
@@ -256,11 +285,14 @@ export class EmbedProgressGate {
         state.lastDuration = event.durationSec;
         this.writer.record(
           sample(state.lastPosition, state.lastDuration, state.ended, state.recordedAt),
-          false,
+          state.ended || state.flushed,
         );
       }
     }
-    if (event.type === "pause") return this.writer.flush();
+    if (event.type === "pause") {
+      if (state.phase === "tracking") state.flushed = true;
+      return this.writer.flush();
+    }
     if (event.type === "ended") {
       const last =
         state.phase === "tracking"
@@ -293,20 +325,28 @@ export class EmbedProgressGate {
     if (event.type !== "time" || event.positionSec === undefined) return;
     const position = event.positionSec;
     if (state.phase === "awaiting-seek") {
-      if (
-        Math.abs(position - state.target) <= embedTolerance ||
-        performance.now() - state.startedAt >= embedSeekTimeoutMs
-      ) {
+      if (Math.abs(position - state.target) <= embedTolerance) {
         this.#state = { phase: "at-restored", baseline: position };
+      } else if (performance.now() - state.startedAt >= embedSeekTimeoutMs) {
+        this.#state = {
+          phase: "at-restored",
+          baseline: position,
+          restoreTarget: position <= embedJitter ? state.target : undefined,
+        };
       }
       return;
     }
-    if (
-      state.phase === "at-restored"
-        ? Math.abs(position - state.baseline) <= embedJitter
-        : position === state.lastPosition
-    )
-      return;
+    if (state.phase === "at-restored") {
+      if (
+        state.restoreTarget !== undefined &&
+        Math.abs(position - state.restoreTarget) <= embedTolerance
+      ) {
+        state.baseline = position;
+        state.restoreTarget = undefined;
+        return;
+      }
+      if (Math.abs(position - state.baseline) <= embedJitter) return;
+    } else if (position === state.lastPosition) return;
     this.#track(position, false);
   }
 }
