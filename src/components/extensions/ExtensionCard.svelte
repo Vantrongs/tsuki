@@ -9,15 +9,15 @@
   let { plugin }: { plugin: InstalledPluginRecord } = $props();
   const manifest = $derived(plugin.manifest);
 
-  let toggleError = $state("");
+  let actionError = $state("");
 
   async function toggle(input: HTMLInputElement) {
-    toggleError = "";
+    actionError = "";
     try {
-      await pluginsStore.setEnabled(plugin.id, input.checked);
+      await pluginsStore.setEnabled(plugin.id, plugin.installedAt, input.checked);
     } catch (error) {
       input.checked = plugin.enabled;
-      toggleError = "Could not change this extension. " + normalizeError(error).message;
+      actionError = "Could not change this extension. " + normalizeError(error).message;
     }
   }
 
@@ -27,7 +27,12 @@
       !confirm(`Remove ${manifest.name} and its saved settings?`)
     )
       return;
-    await pluginsStore.remove(plugin.id);
+    actionError = "";
+    try {
+      await pluginsStore.remove(plugin.id, plugin.installedAt);
+    } catch (error) {
+      actionError = "Could not remove this extension. " + normalizeError(error).message;
+    }
   }
 </script>
 
@@ -50,8 +55,8 @@
       Enabled
     </label>
   </div>
-  {#if toggleError}<p role="alert" class="text-sm text-rose-700 dark:text-rose-300">
-      {toggleError}
+  {#if actionError}<p role="alert" class="text-sm text-rose-700 dark:text-rose-300">
+      {actionError}
     </p>{/if}
   <div class="flex flex-wrap gap-2">
     {#each manifest.capabilities as capability}

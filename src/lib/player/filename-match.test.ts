@@ -128,3 +128,46 @@ test("Webtor attached tracks match encoded, case-insensitive sidecar names befor
     ]),
   ).toEqual([files[2]]);
 });
+
+test.each(["S01-S02", "S1-S3", "Season 1-2", "Seasons 1-2", "Season 1 - Season 2"])(
+  "ignores the range %s when selecting an episode and pairing subtitles",
+  (range) => {
+    const video = file("Show " + range + " - 07.mkv");
+    const track = file("S02/07.srt");
+    expect(extractEpisodeNumberFromFilename(video.path)).toBe(7);
+    expect(matchingSubtitles([track], video)).toEqual([track]);
+  },
+);
+
+test.each(["S02", "Season 2"])("keeps the season in %s - 03", (season) => {
+  const video = file("Show " + season + " - 03.mkv");
+  const wrong = file("Show S01 - 03.en.srt");
+  const right = file("Show S02 - 03.fr.srt");
+  expect(extractEpisodeNumberFromFilename(video.path)).toBe(3);
+  expect(extractEpisodeNumberFromFilename(wrong.path)).toBe(3);
+  expect(matchingSubtitles([wrong, right], video)).toEqual([right]);
+});
+
+test("ties open the picker unless the hint or a higher-ranked match resolves them", () => {
+  const videos = ["Season 1/03.mkv", "Season 2/03.mkv", "Season 2/04.mkv"].map(file);
+  expect(pickBestTorrentFile(videos, 3)).toBeNull();
+  expect(pickBestTorrentFile(videos, 4, "03.mkv")).toBeNull();
+  expect(pickBestTorrentFile(videos, 3, "Season 2/03.mkv")).toBe(videos[1]);
+  expect(pickBestTorrentFile(videos, 3, "04.mkv")).toBe(videos[2]);
+  const exact = file("Show S02E03.mkv");
+  expect(pickBestTorrentFile([...videos, exact], 3)).toBe(exact);
+  expect(pickBestTorrentFile([exact, ...videos], 3)).toBe(exact);
+});
+
+test("attached tracks suppress only the matching language path for a repeated basename", () => {
+  const subs = ["English/03.srt", "French/03.srt"].map(file);
+  const video = file("03.mkv");
+  for (const prefix of ["English", "stream/%45NGLISH"]) {
+    expect(
+      matchingSubtitles(subs, video, [
+        { url: "https://webtor.test/" + prefix + "/03.srt/~vtt/03.vtt" },
+      ]),
+    ).toEqual([subs[1]]);
+  }
+  expect(matchingSubtitles(subs, video, [{ url: "https://webtor.test/03.srt" }])).toEqual(subs);
+});

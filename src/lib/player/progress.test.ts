@@ -1,6 +1,12 @@
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import type { AnimeSummary } from "@/types/anime";
-import type { PlaybackProgress } from "@/lib/db";
+import "fake-indexeddb/auto";
+import {
+  getContinueWatchingPage,
+  getEpisodeProgress,
+  recordPlaybackProgress,
+  type PlaybackProgress,
+} from "../db";
 import {
   awaitPendingProgressWrites,
   ProgressWriter,
@@ -21,10 +27,21 @@ const anime = {
   nextAiringEpisode: null,
 };
 const source = { episode: 1, pluginId: "demo", optionLabel: "English" };
-const at = (positionSec: number) => ({ positionSec, durationSec: 100, completed: false });
+const at = (positionSec: number) => ({
+  positionSec,
+  durationSec: 100,
+  completed: false,
+  recordedAt: Date.now(),
+});
+
+beforeEach(() => {
+  spyOn(Date, "now").mockReturnValue(100);
+});
 
 function playback() {
-  const save = mock(async (_anime: AnimeSummary, _progress: PlaybackProgress) => {});
+  const save = mock(
+    async (_anime: AnimeSummary, _progress: PlaybackProgress, _recordedAt: number) => true,
+  );
   const commits: Progress[] = [];
   const writer = new ProgressWriter(
     () => anime,
@@ -43,7 +60,7 @@ afterEach(async () => {
 test("a later seek failure still reports the first commit and retries only the latest on disposal", async () => {
   spyOn(console, "error").mockImplementation(() => {});
   const { writer, save, commits } = playback();
-  save.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("quota"));
+  save.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("quota"));
   writer.record(at(70), true);
   writer.record(at(25), true);
   await awaitPendingProgressWrites();
@@ -224,7 +241,7 @@ test("fresh embeds ignore start jitter and track movement in both directions", a
 test("switching episodes waits for the outgoing retry and cancelled readers stop waiting", async () => {
   spyOn(console, "error").mockImplementation(() => {});
   const { writer, save, commits } = playback();
-  const blocked = Promise.withResolvers<void>();
+  const blocked = Promise.withResolvers<boolean>();
   save.mockReturnValueOnce(blocked.promise);
   writer.record(at(40), true);
   await Promise.resolve();
@@ -268,4 +285,70 @@ test("persistent failure of a final disposal write stops after one retry", async
   await awaitPendingProgressWrites();
   expect(save).toHaveBeenCalledTimes(2);
   expect(commits).toEqual([]);
+});
+
+test("disposal retries keep the seek time and skip callbacks for stale snapshots", async () => {
+  spyOn(console, "error").mockImplementation(() => {});
+  const { writer, save, commits } = playback();
+  save.mockRejectedValueOnce(new Error("quota")).mockImplementation(recordPlaybackProgress);
+  const gate = new VideoProgressGate(writer, 0);
+  gate.handle("seeked", { ...video(), currentTime: 25 });
+  await awaitPendingProgressWrites();
+  await recordPlaybackProgress(
+    anime,
+    { ...source, positionSec: 70, durationSec: 100, completed: false },
+    200,
+  );
+  spyOn(Date, "now").mockReturnValue(300);
+  writer.dispose();
+  await awaitPendingProgressWrites();
+  expect(save.mock.calls.map(([, , time]) => time)).toEqual([100, 100]);
+  expect(commits).toEqual([]);
+  expect((await getEpisodeProgress(anime.id, 1))?.positionSec).toBe(70);
+  expect((await getContinueWatchingPage(1, 1)).entries[0].positionSec).toBe(70);
+  spyOn(Date, "now").mockReturnValue(400);
+  const fresh = new ProgressWriter(
+    () => anime,
+    source,
+    save,
+    (p) => commits.push(p),
+  );
+  new VideoProgressGate(fresh, 70).handle("seeked", { ...video(), currentTime: 25 });
+  await awaitPendingProgressWrites();
+  expect(commits).toEqual([at(25)]);
+  expect((await getEpisodeProgress(anime.id, 1))?.positionSec).toBe(25);
+  expect((await getContinueWatchingPage(1, 1)).entries[0].positionSec).toBe(25);
+});
+
+test.each([true, false])("Kodik completion with duration first = %p", async (first) => {
+  const { writer, commits } = playback();
+  const gate = new EmbedProgressGate(writer, 0, "kodik");
+  const send = mock();
+  const duration = { type: "time", durationSec: 100 } as const;
+  if (first) gate.handle(duration, send);
+  gate.handle({ type: "time", positionSec: 95 }, send);
+  if (!first) gate.handle(duration, send);
+  gate.handle({ type: "pause" }, send);
+  await awaitPendingProgressWrites();
+  expect(commits).toEqual([{ ...at(95), completed: true }]);
+});
+
+test("Kodik clamps resume and duration alone stays clean until movement", async () => {
+  const { writer, save, commits } = playback();
+  const gate = new EmbedProgressGate(writer, 150, "kodik");
+  const send = mock();
+  const duration = { type: "time", durationSec: 100 } as const;
+  gate.handle(duration, send);
+  gate.handle({ type: "play" }, send);
+  expect(send).toHaveBeenCalledWith({ method: "seek", seconds: 100 });
+  gate.handle(duration, send);
+  gate.handle({ type: "time", positionSec: 100 }, send);
+  gate.handle(duration, send);
+  gate.handle({ type: "pause" }, send);
+  await awaitPendingProgressWrites();
+  expect(save).not.toHaveBeenCalled();
+  gate.handle({ type: "time", positionSec: 80 }, send);
+  writer.dispose();
+  await awaitPendingProgressWrites();
+  expect(commits).toEqual([at(80)]);
 });

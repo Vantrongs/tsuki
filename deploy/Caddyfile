@@ -25,7 +25,10 @@
 	handle @rss {
 		import cors
 		rewrite * /
-		uri query page rss
+		uri query {
+			page rss
+			m 1
+		}
 		reverse_proxy https://nyaa.si {
 			header_up Host nyaa.si
 			header_up -Cookie

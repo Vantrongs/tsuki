@@ -2,7 +2,9 @@ import type { PlaybackProgress } from "@/lib/db";
 import type { AnimeSummary } from "@/types/anime";
 import type { EmbedCommand, EmbedEvent, EmbedSource } from "./embed-bridge";
 
-export type Progress = Pick<PlaybackProgress, "positionSec" | "durationSec" | "completed">;
+export type Progress = Pick<PlaybackProgress, "positionSec" | "durationSec" | "completed"> & {
+  recordedAt: number;
+};
 
 const saveIntervalMs = 10_000;
 const completionRatio = 0.9;
@@ -13,6 +15,7 @@ const embedJitter = 0.5;
 
 function sample(positionSec: number, durationSec: number | null, ended = false): Progress {
   return {
+    recordedAt: Date.now(),
     positionSec,
     durationSec,
     completed: ended || (!!durationSec && positionSec / durationSec >= completionRatio),
@@ -43,7 +46,11 @@ export class ProgressWriter {
     private readonly source: Readonly<
       Pick<PlaybackProgress, "episode" | "pluginId" | "optionLabel">
     >,
-    private readonly save: (anime: AnimeSummary, progress: PlaybackProgress) => Promise<void>,
+    private readonly save: (
+      anime: AnimeSummary,
+      progress: PlaybackProgress,
+      recordedAt: number,
+    ) => Promise<boolean>,
     private readonly onCommit?: (progress: Progress) => void,
   ) {}
 
@@ -87,7 +94,9 @@ export class ProgressWriter {
       let retried = false;
       for (let batch: Progress | null = first; batch; batch = this.#takeBatch()) {
         try {
-          await this.save(this.anime(), { ...this.source, ...batch });
+          const { recordedAt, ...progress } = batch;
+          if (!(await this.save(this.anime(), { ...this.source, ...progress }, recordedAt)))
+            continue;
         } catch (error) {
           console.error("Could not save playback progress", error);
           if (this.#dirty) continue;
@@ -207,9 +216,13 @@ export class EmbedProgressGate {
   }
 
   handle(event: EmbedEvent, send: (command: EmbedCommand) => void) {
-    if (event.type === "time" && event.durationSec !== undefined)
-      this.#durationSec = event.durationSec;
     const state = this.#state;
+    if (event.type === "time" && event.durationSec !== undefined) {
+      this.#durationSec = event.durationSec;
+      if (event.positionSec === undefined && state.phase === "tracking") {
+        this.writer.record(sample(state.lastPosition, this.#durationSec), false);
+      }
+    }
     if (event.type === "pause") return this.writer.flush();
     if (event.type === "ended") {
       const last =
@@ -227,12 +240,16 @@ export class EmbedProgressGate {
           ? event.type === "play" || (event.type === "time" && event.positionSec !== undefined)
           : event.type === "ready";
       if (ready) {
+        const target =
+          this.#durationSec && this.#durationSec > 0
+            ? Math.min(state.target, this.#durationSec)
+            : state.target;
         this.#state = {
           phase: "awaiting-seek",
-          target: state.target,
+          target,
           startedAt: performance.now(),
         };
-        send({ method: "seek", seconds: state.target });
+        send({ method: "seek", seconds: target });
       }
       return;
     }

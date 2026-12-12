@@ -109,6 +109,7 @@
         class="flex flex-wrap gap-2"
         onsubmit={(event) => {
           event.preventDefault();
+          pluginId = null;
           player.direct(input);
         }}
       >

@@ -28,14 +28,17 @@ function initialTheme(): ThemePreference {
 }
 
 class SettingsStore extends StorageState {
-  #settings = $state.raw<Settings>({ ...DEFAULT_SETTINGS, theme: initialTheme() });
+  #committed: Settings = { ...DEFAULT_SETTINGS, theme: initialTheme() };
+  #pending = new Map<symbol, Partial<Settings>>();
+  #settings = $state.raw<Settings>(this.#committed);
   dark = $state(document.documentElement.classList.contains("dark"));
 
   get settings(): Readonly<Settings> {
     return this.#settings;
   }
 
-  #apply(next: Settings) {
+  #apply() {
+    const next: Settings = Object.assign({}, this.#committed, ...this.#pending.values());
     const changed = next.theme !== this.#settings.theme;
     this.#settings = next;
     this.dark = next.theme === "system" ? systemDark.matches : next.theme === "dark";
@@ -52,23 +55,28 @@ class SettingsStore extends StorageState {
   }
 
   hydrate() {
-    return this.load(readSettings(), (settings) => this.#apply(settings ?? this.#settings));
+    return this.load(readSettings(), (settings) => {
+      if (settings) this.#committed = settings;
+      this.#apply();
+    });
   }
 
   async update(patch: Partial<Settings>) {
-    const previous = this.#settings;
-    const next = { ...previous, ...patch };
-    this.#apply(next);
+    const token = Symbol();
+    this.#pending.set(token, patch);
+    this.#apply();
     try {
-      await this.load(saveSettings(previous, patch), (saved) => this.#apply(saved));
-    } catch (error) {
-      if (this.#settings === next) this.#apply(previous);
-      throw error;
+      await this.mutate(saveSettings(this.#committed, patch), (saved) => {
+        this.#committed = saved;
+      });
+    } finally {
+      this.#pending.delete(token);
+      this.#apply();
     }
   }
 
   connect() {
-    const refresh = () => this.#apply(this.#settings);
+    const refresh = () => this.#apply();
     refresh();
     const unsubscribe = onChange("settings", () => this.hydrate());
     systemDark.addEventListener("change", refresh);

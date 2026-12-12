@@ -9,6 +9,7 @@ services:
       - downloads:/data
       - database:/pgdata
       - storage:/storage
+      - secrets:/etc/webtor/secrets
 
   caddy:
     image: caddy:2-alpine
@@ -40,6 +41,7 @@ volumes:
   downloads:
   database:
   storage:
+  secrets:
   caddy-data:
   caddy-config:
   # prowlarr-config:

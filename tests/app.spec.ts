@@ -242,10 +242,10 @@ test("failed pagination keeps page one visible and retries page two", async ({ p
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-async function openStream(page: Page) {
+async function openStream(page: Page, episode = 1) {
   await mockAniList(page);
   await page.route("https://video.test/sample.mp4", () => {});
-  await page.goto("/#/anime/21");
+  await page.goto("/#/anime/21?ep=" + episode);
   await page.getByLabel("Magnet or stream URL").fill("https://video.test/sample.mp4");
   await page.getByRole("button", { name: "Load stream" }).click();
   await page.locator("video").evaluate((video: HTMLVideoElement) => {
@@ -308,8 +308,7 @@ test("automatic restore and disposal leave another tab's progress alone, user se
   expect(await position()).toBe(0);
 });
 
-test("a failed progress write stays unrecorded and retries on disposal", async ({ page }) => {
-  await openStream(page);
+async function failSeek(page: Page, time: number) {
   await page.evaluate(() => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function () {
@@ -320,8 +319,13 @@ test("a failed progress write stays unrecorded and retries on disposal", async (
   const logged = page.waitForEvent("console", (message) =>
     message.text().includes("Could not save playback progress"),
   );
-  await seek(page, 45);
+  await seek(page, time);
   await logged;
+}
+
+test("a failed progress write stays unrecorded and retries on disposal", async ({ page }) => {
+  await openStream(page);
+  await failSeek(page, 45);
   await expect(page.getByText("Playback recorded")).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.getByRole("link", { name: "Home", exact: true }).click();
@@ -341,7 +345,10 @@ test("detail and unrelated plugin updates keep the video and converted tracks al
   );
   await page.route("https://video.test/sub.ass", (route) =>
     route.fulfill({
-      body: "Dialogue: 0,0:00:02.30,0:00:04.45,Default,,0,0,0,,World\\N\\Ncontinued",
+      body: String.raw`[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\p1}m 0 0 l 100 0
+Dialogue: 0,0:00:02.30,0:00:04.45,Default,,0,0,0,,World{\p1}m 0 0{\bord2}l 1 1{\p0}\N\Ncontinued`,
     }),
   );
   await page.route("https://video.test/missing.srt", (route) => route.fulfill({ status: 404 }));
@@ -464,6 +471,7 @@ test("native-only HLS receives Webtor VTT, SRT and ASS sidecars from the same se
     "Season 2/01.en.vtt",
     "Season 1/01.en.srt",
     "Season 1/01.es.vtt",
+    "Season 2/01.mkv",
   ];
   const exports: string[] = [];
   await page.route("https://webtor.test/api/v1/resource**", (route) => {
@@ -509,6 +517,10 @@ test("native-only HLS receives Webtor VTT, SRT and ASS sidecars from the same se
   await page.goto("/#/anime/21");
   await page.getByLabel("Magnet or stream URL").fill("magnet:?xt=urn:btih:" + "a".repeat(40));
   await page.getByRole("button", { name: "Load stream" }).click();
+  const picker = page.getByRole("dialog", { name: "Torrent files" });
+  await expect(picker.getByText("Season 2/01.mkv")).toBeVisible();
+  expect(exports).toEqual([]);
+  await picker.getByText("Season 1/01.container").click();
   await expect(page.locator("video")).toHaveAttribute("src", "https://webtor.test/play.m3u8");
   await expect(page.locator('track[srclang="es"]')).toHaveCount(1);
   await expect(page.locator("track")).toHaveCount(5);
@@ -688,3 +700,116 @@ test("reloading a stream samples the video before teardown and resumes that posi
   });
   expect(restored).toBe(31);
 });
+
+test("disposal skips an old failed seek after a cross-tab save but a fresh rewind wins", async ({
+  page,
+  context,
+}) => {
+  const db = await historyDatabase(page);
+  await openStream(page);
+  await failSeek(page, 25);
+  const other = await context.newPage();
+  await openStream(other);
+  await seek(other, 70);
+  await expect(page.getByText("Playback recorded")).toBeAttached();
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.locator("article")).toContainText("70% watched");
+  await openStream(page);
+  const restored = await page.locator("video").evaluate((video: HTMLVideoElement) => {
+    video.dispatchEvent(new Event("loadedmetadata"));
+    video.dispatchEvent(new Event("seeked"));
+    return video.currentTime;
+  });
+  expect(restored).toBe(70);
+  expect(await savedPosition(db)).toBe(70);
+  await seek(page, 25);
+  await expect.poll(() => savedPosition(db)).toBe(25);
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.locator("article")).toContainText("25% watched");
+});
+
+test("a local commit during a history refresh preserves the other tab's episode", async ({
+  page,
+  context,
+}) => {
+  await openStream(page);
+  const other = await context.newPage();
+  await openStream(other, 2);
+  await page.evaluate(() => {
+    const getAll = IDBIndex.prototype.getAll;
+    IDBIndex.prototype.getAll = function (...args) {
+      const request = getAll.apply(this, args);
+      IDBIndex.prototype.getAll = getAll;
+      request.addEventListener(
+        "success",
+        (event) => {
+          event.stopImmediatePropagation();
+          window.addEventListener("release", () => request.dispatchEvent(new Event("success")), {
+            once: true,
+          });
+          document.title = "Snapshot held";
+        },
+        { once: true },
+      );
+      return request;
+    };
+  });
+  await seek(other, 50);
+  await expect(page).toHaveTitle("Snapshot held");
+  await seek(page, 25);
+  const recorded = page.getByText("Playback recorded");
+  await expect(page.locator('[aria-current="true"]').getByText("Playback recorded")).toBeAttached();
+  await page.evaluate(() => window.dispatchEvent(new Event("release")));
+  await expect(recorded).toHaveCount(2);
+});
+
+test("re-enabling an extension leaves an explicitly loaded direct stream playing", async ({
+  page,
+  context,
+}) => {
+  const other = await context.newPage();
+  await install(other, "export function resolve() { return []; }");
+  await mockAniList(page);
+  const url = "https://video.test/direct.mp4";
+  await page.route(url, () => {});
+  await page.goto("/#/anime/21");
+  const demo = page.getByRole("button", { name: "Demo" });
+  await demo.click();
+  await expect(demo).toHaveAttribute("aria-pressed", "true");
+  await other.getByLabel("Enable Demo").uncheck();
+  await page.getByLabel("Magnet or stream URL").fill(url);
+  await page.getByRole("button", { name: "Load stream" }).click();
+  await expect(page.locator("video")).toHaveAttribute("src", url);
+  const video = await page.locator("video").elementHandle();
+  await other.getByLabel("Enable Demo").check();
+  await expect(demo).toHaveAttribute("aria-pressed", "false");
+  expect(await video.evaluate((element) => element.isConnected)).toBe(true);
+  await expect(page.locator("video")).toHaveAttribute("src", url);
+});
+
+for (const action of ["toggle", "remove"]) {
+  test(
+    "stale extension " + action + " refreshes the card and preserves the replacement",
+    async ({ page, context }) => {
+      await page.addInitScript(() => Reflect.deleteProperty(window, "BroadcastChannel"));
+      await install(page, "export {}");
+      const other = await context.newPage();
+      await other.goto("/#/extensions");
+      other.once("dialog", (dialog) => dialog.accept());
+      await other.getByRole("button", { name: "Remove" }).click();
+      await expect(other.getByText(/No extensions installed/)).toBeVisible();
+      await install(other, "export const replacement = true", { ...manifest, name: "Replacement" });
+      await expect(page.getByLabel("Enable Demo")).toBeChecked();
+      if (action === "toggle") await page.getByLabel("Enable Demo").click();
+      else {
+        page.once("dialog", (dialog) => dialog.accept());
+        await page.getByRole("button", { name: "Remove" }).click();
+      }
+      const card = page.getByRole("article").filter({ hasText: "Replacement" });
+      await expect(card.getByRole("alert")).toContainText("removed or replaced");
+      await expect(card.getByLabel("Enable Replacement")).toBeChecked();
+      await other.reload();
+      await expect(other.getByLabel("Enable Replacement")).toBeChecked();
+    },
+  );
+}

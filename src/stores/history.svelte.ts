@@ -32,12 +32,14 @@ class HistoryStore extends StorageState {
     };
   }
 
-  recordProgress(anime: AnimeSummary, progress: db.PlaybackProgress) {
-    return this.load(db.recordPlaybackProgress(anime, progress), () => this.#refresh());
+  recordProgress(anime: AnimeSummary, progress: db.PlaybackProgress, recordedAt: number) {
+    return this.mutate(db.recordPlaybackProgress(anime, progress, recordedAt), () =>
+      this.#refresh(),
+    );
   }
 
   remove(animeId: number) {
-    return this.load(db.removeContinueWatching(animeId), () => this.#refresh());
+    return this.mutate(db.removeContinueWatching(animeId), () => this.#refresh());
   }
 }
 

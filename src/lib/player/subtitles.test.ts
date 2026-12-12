@@ -51,3 +51,43 @@ test("ASS blank lines and SRT arrows remain inside one WebVTT cue", () => {
     "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nA --&gt; B --&gt; C\n",
   );
 });
+
+test("ASS drawing mode persists across override blocks but ends at the next dialogue", () => {
+  expect(
+    assToVtt(String.raw`Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Before{\p1}m 0 0{\bord2}l 100 0 100 100{\p0}After
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\an7\p1}m 0 0 l 100 0
+Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\pos(0,0)\pbo-5}Hello\h& <world>{literal`),
+  ).toBe(
+    "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nBeforeAfter\n\n00:00:02.000 --> 00:00:03.000\nHello\u00a0&amp; &lt;world&gt;{literal\n",
+  );
+});
+
+test("ASS ignores nested drawing tags and only a top-level p tag ends a drawing", () => {
+  const vtt = assToVtt(
+    String.raw`Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\t(\clip(0,0,10,10)\p1)}A{\p2}m 0 0{\r\pos(1,2)\pbo-5\t(\p0)}l 1 1{\p-1}B{\p1}m 0 0{\p}C{\p1\p0}D`,
+  );
+  expect(vtt).toEndWith("\nABCD\n");
+});
+
+test("ASS uses the Events format, ignores embedded data and skips nonpositive durations", () => {
+  const vtt = assToVtt(`[Fonts]
+Dialogue: ignore
+[Events]
+Format: Marked, End, Style, Start, Text
+Comment: ignore
+Dialogue: Marked=0,0:00:02.00,Default,0:00:02.00,template
+Dialogue: Marked=0,0:00:02.00,Default,0:00:03.00,reversed
+Dialogue: Marked=0,0:00:02.00,Default,0:00:01.50,Hello, world
+[Graphics]
+Dialogue: ignore
+[Aegisub Extradata]
+Dialogue: ignore`);
+  expect(vtt).toBe("WEBVTT\n\n00:00:01.500 --> 00:00:02.000\nHello, world\n");
+});
+
+test("malformed ASS event formats and timestamps fail visibly", () => {
+  expect(() => assToVtt("[Events]\nFormat: Style, Start, Text")).toThrow("format");
+  expect(() => assToVtt("Dialogue: 0,0:60:00.00,1:02:03.45,Default,,0,0,0,,Hello")).toThrow(
+    "timestamp",
+  );
+});

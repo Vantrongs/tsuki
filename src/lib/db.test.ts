@@ -3,6 +3,7 @@ import "fake-indexeddb/auto";
 import type { InstalledPluginRecord } from "@/types/plugin";
 import {
   getContinueWatchingPage,
+  getEpisodeProgress,
   recordPlaybackProgress,
   installPlugin,
   listPlugins,
@@ -104,7 +105,7 @@ test("only one simultaneous settings edit commits against a revision, using the 
     settings: { title: "First", enabled: false, lang: "en" },
     updatedAt: updatedAt + 1,
   });
-  await deletePlugin(id);
+  await deletePlugin(id, record.installedAt);
   await expect(updatePluginSettings(id, updatedAt + 1, {})).rejects.toThrow("removed or updated");
 });
 
@@ -112,7 +113,7 @@ test("downloads merge settings and toggles but conflict with other manifest upda
   const record = extension("catalog");
   const { id, updatedAt, manifest } = record;
   await installPlugin(record);
-  await setPluginEnabled(id, false);
+  await setPluginEnabled(id, record.installedAt, false);
   await updatePluginSettings(id, updatedAt, { title: "Edited" });
   const next = { ...manifest, permissions: { hosts: [], needsProxy: true } };
   await updateInstalledPlugin(record, next, record.bundleCode!);
@@ -128,5 +129,36 @@ test("downloads merge settings and toggles but conflict with other manifest upda
     manifest: next,
     updatedAt: updatedAt + 2,
   });
-  await deletePlugin(id);
+  await deletePlugin(id, record.installedAt);
+});
+
+test("each history row compares the playback action time independently", async () => {
+  const write = (episode: number, positionSec: number, time: number) =>
+    recordPlaybackProgress(anime, { ...progress, episode, positionSec }, time);
+  const current = async () => (await getContinueWatchingPage(1, 1)).entries[0];
+  expect(await write(1, 70, 200)).toBe(true);
+  expect(await write(1, 25, 100)).toBe(false);
+  expect(await write(2, 45, 150)).toBe(true);
+  expect(await getEpisodeProgress(anime.id, 1)).toMatchObject({ positionSec: 70, updatedAt: 200 });
+  expect(await getEpisodeProgress(anime.id, 2)).toMatchObject({ positionSec: 45, updatedAt: 150 });
+  expect(await current()).toMatchObject({ currentEpisode: 1, positionSec: 70, updatedAt: 200 });
+  expect(await write(1, 0, 400)).toBe(true);
+  expect(await current()).toMatchObject({ positionSec: 0, updatedAt: 400 });
+  expect(await write(1, 25, 400)).toBe(true);
+  expect(await getEpisodeProgress(anime.id, 1)).toMatchObject({ positionSec: 25, updatedAt: 400 });
+});
+
+test("toggle and removal cannot affect a replacement installation", async () => {
+  const record = extension("replace");
+  const { id, installedAt } = record;
+  await installPlugin(record);
+  await deletePlugin(id, installedAt);
+  await expect(setPluginEnabled(id, installedAt, false)).rejects.toThrow("removed or replaced");
+  await expect(deletePlugin(id, installedAt)).rejects.toThrow("removed or replaced");
+  const replacement = { ...record, installedAt: installedAt + 1 };
+  await installPlugin(replacement);
+  await expect(setPluginEnabled(id, installedAt, false)).rejects.toThrow("removed or replaced");
+  await expect(deletePlugin(id, installedAt)).rejects.toThrow("removed or replaced");
+  expect((await listPlugins()).find((plugin) => plugin.id === id)).toEqual(replacement);
+  await deletePlugin(id, replacement.installedAt);
 });

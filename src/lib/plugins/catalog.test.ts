@@ -1,6 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { PluginManifestV1 } from "@/types/plugin";
-import { isHostPermitted, validatePlaybackOptions } from "./manifest";
+import { WebtorClient } from "../player/webtor";
+import { isHostPermitted, pluginSettings, validatePlaybackOptions } from "./manifest";
 import { downloadAndVerifyPlugin, fetchCatalog, fetchManifest } from "./catalog";
 
 const manifest: PluginManifestV1 = {
@@ -111,7 +112,7 @@ async function reference(id: string) {
       const options = await resolve(
         { catalog, episode },
         {
-          settings,
+          settings: { ...pluginSettings(entry), ...settings },
           fetch: async (url: string) => {
             expect(isHostPermitted(url, entry.permissions.hosts)).toBe(true);
             target = url;
@@ -129,24 +130,68 @@ async function reference(id: string) {
   }
 }
 
-test("reference RSS resolver prefers explicit magnets, then HTTPS downloads, then hashes", async () => {
-  const resolve = await reference("nyaa-torznab");
-  const hash = "a".repeat(40);
-  const nyaa = await resolve(
-    {},
-    new Response(`<rss><channel><item>
+test.each([undefined, "https://localhost/nyaa?page=rss&c=1_2", "https://localhost/nyaa"])(
+  "Nyaa requests magnets and sends the hash to Webtor without a torrent download (%p)",
+  async (endpoint) => {
+    const resolve = await reference("nyaa-torznab");
+    const hash = "a".repeat(40);
+    const nyaa = await resolve(
+      endpoint ? { endpoint } : {},
+      new Response(`<rss><channel><item>
     <title><![CDATA[A & B 03 [1080p]]]></title>
     <link>https://nyaa.si/download/123.torrent</link>
     <nyaa:infoHash>${hash}</nyaa:infoHash><nyaa:seeders>42</nyaa:seeders>
   </item></channel></rss>`),
+    );
+    expect(nyaa.url.pathname).toBe("/nyaa");
+    expect(Object.fromEntries(nyaa.url.searchParams)).toEqual({
+      page: "rss",
+      c: "1_2",
+      m: "1",
+      q: "A & B 03",
+    });
+    expect(nyaa.options[0]).toMatchObject({
+      quality: "1080p",
+      seeders: 42,
+      label: "A & B 03 [1080p]",
+      source: { kind: "magnet", uri: "magnet:?xt=urn:btih:" + hash },
+    });
+    const { source } = nyaa.options[0];
+    if (source.kind !== "magnet") throw new Error("Expected a magnet");
+    const fetcher = spyOn(globalThis, "fetch")
+      .mockClear()
+      .mockResolvedValue(Response.json({ id: "r" }));
+    const client = new WebtorClient({ baseUrl: "https://localhost", apiKey: "" });
+    expect(await client.createResource(source, signal)).toEqual({ resourceId: "r" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      "https://localhost/api/v1/resource",
+      expect.objectContaining({ method: "POST", body: source.uri }),
+    );
+  },
+);
+
+test("Nyaa preserves explicit magnets and falls back to HTTPS for missing hashes", async () => {
+  const resolve = await reference("nyaa-torznab");
+  const magnet = "magnet:?xt=urn:btih:" + "b".repeat(40) + "&dn=Show";
+  const download = "https://nyaa.si/download/123.torrent";
+  const result = await resolve(
+    { endpoint: "https://nyaa.si/?c=1_3" },
+    new Response(`<channel>
+    <item><title>Show</title><link><![CDATA[${magnet}]]></link><nyaa:infoHash>${"a".repeat(40)}</nyaa:infoHash></item>
+    <item><title>Download</title><link>${download}</link></item>
+  </channel>`),
   );
-  expect(nyaa.url.searchParams.get("q")).toBe("A & B 03");
-  expect(nyaa.options[0]).toMatchObject({
-    quality: "1080p",
-    seeders: 42,
-    label: "A & B 03 [1080p]",
-    source: { kind: "torrent", url: "https://nyaa.si/download/123.torrent" },
-  });
+  expect(result.url.searchParams.get("c")).toBe("1_3");
+  expect(result.options.map((option) => option.source)).toEqual([
+    { kind: "magnet", uri: magnet },
+    { kind: "torrent", url: download },
+  ]);
+});
+
+test("private Torznab prefers explicit magnets, then HTTPS downloads, then hashes", async () => {
+  const resolve = await reference("nyaa-torznab");
+  const hash = "a".repeat(40);
   const result = await resolve(
     { endpoint: "https://localhost/torznab", apiKey: "a&b" },
     new Response(`<rss><channel>

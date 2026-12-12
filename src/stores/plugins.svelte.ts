@@ -19,9 +19,7 @@ class PluginsStore extends StorageState {
   }
 
   #write(request: Promise<void>) {
-    return this.load(request.then(db.listPlugins), (records) => {
-      this.plugins = records;
-    });
+    return this.mutate(request, () => this.hydrate());
   }
 
   install(record: InstalledPluginRecord) {
@@ -36,8 +34,18 @@ class PluginsStore extends StorageState {
     return this.#write(db.updateInstalledPlugin(expected, $state.snapshot(manifest), bundleCode));
   }
 
-  setEnabled(id: string, enabled: boolean) {
-    return this.#write(db.setPluginEnabled(id, enabled));
+  #cardAction(request: Promise<void>) {
+    return this.#write(
+      request.catch(async (error) => {
+        // The card can outlive its installation without BroadcastChannel.
+        await this.hydrate();
+        throw error;
+      }),
+    );
+  }
+
+  setEnabled(id: string, expectedInstalledAt: number, enabled: boolean) {
+    return this.#cardAction(db.setPluginEnabled(id, expectedInstalledAt, enabled));
   }
 
   async updateSettings(
@@ -53,8 +61,8 @@ class PluginsStore extends StorageState {
     }
   }
 
-  remove(id: string) {
-    return this.#write(db.deletePlugin(id));
+  remove(id: string, expectedInstalledAt: number) {
+    return this.#cardAction(db.deletePlugin(id, expectedInstalledAt));
   }
 }
 

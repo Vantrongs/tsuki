@@ -3,7 +3,7 @@
     "schemaVersion": 1,
     "id": "nyaa-torznab",
     "name": "Nyaa / Torznab",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "description": "Search Nyaa RSS or a Torznab indexer for torrents.",
     "authors": ["tsuki"],
     "languages": ["en", "ja"],
@@ -18,8 +18,8 @@
         "key": "endpoint",
         "type": "url",
         "label": "RSS or Torznab endpoint",
-        "placeholder": "https://nyaa.si/?page=rss&c=1_2",
-        "default": "https://localhost/nyaa?page=rss&c=1_2"
+        "placeholder": "https://nyaa.si/?page=rss&c=1_2&m=1",
+        "default": "https://localhost/nyaa?page=rss&c=1_2&m=1"
       },
       { "key": "apiKey", "type": "secret", "label": "Torznab API key (optional)" }
     ]

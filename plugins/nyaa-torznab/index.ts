@@ -23,7 +23,7 @@ function attribute(element, name) {
   return match ? decode(match[2]) : "";
 }
 
-function sourceFor(item, attrs) {
+function sourceFor(item, attrs, isNyaa) {
   const enclosure = item.match(/<enclosure\b[^>]*>/i)?.[0] ?? "";
   const download = attribute(enclosure, "url");
   const link = tag(item, "link");
@@ -32,20 +32,25 @@ function sourceFor(item, attrs) {
   if (magnet) return { kind: "magnet", uri: magnet };
 
   const url = [download, link].find((url) => /^https:\/\//i.test(url));
-  if (url) return { kind: "torrent", url };
+  if (!isNyaa && url) return { kind: "torrent", url };
   const hash = attrs.get("infohash") || tag(item, "nyaa:infoHash");
   if (/^(?:[a-f0-9]{40}|[a-z2-7]{32})$/i.test(hash)) {
     return { kind: "magnet", uri: "magnet:?xt=urn:btih:" + hash };
   }
+  if (url) return { kind: "torrent", url };
 }
 
 export async function resolve(request, ctx) {
   const title = request.catalog.titles.find((value) => value.trim());
   if (!title) throw new Error("Missing anime title");
   const url = new URL(ctx.settings.endpoint || "https://nyaa.si/?page=rss&c=1_2");
-  const nyaa = url.hostname === "nyaa.si" || url.searchParams.get("page") === "rss";
-  if (nyaa) {
+  const isNyaa =
+    url.hostname === "nyaa.si" ||
+    url.searchParams.get("page") === "rss" ||
+    /^\/nyaa(?:\/|$)/i.test(url.pathname);
+  if (isNyaa) {
     url.searchParams.set("page", "rss");
+    url.searchParams.set("m", "1");
     if (!url.searchParams.has("c")) url.searchParams.set("c", "1_2");
   } else {
     url.searchParams.set("t", "search");
@@ -63,7 +68,7 @@ export async function resolve(request, ctx) {
     for (const [element] of item.matchAll(/<torznab:attr\b[^>]*>/gi)) {
       attrs.set(attribute(element, "name").toLowerCase(), attribute(element, "value"));
     }
-    const source = sourceFor(item, attrs);
+    const source = sourceFor(item, attrs, isNyaa);
     const label = tag(item, "title");
     if (!source || !label) continue;
     const seeders = attrs.get("seeders") || tag(item, "nyaa:seeders");

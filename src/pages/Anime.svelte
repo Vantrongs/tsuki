@@ -28,25 +28,33 @@
   let progressFailure = $state("");
 
   let progressRevision = 0;
+  let refreshing = 0;
+  let disposed = false;
+
+  async function refresh() {
+    const revision = ++progressRevision;
+    refreshing++;
+    try {
+      const entries = await listAnimeProgress(id);
+      if (revision !== progressRevision) return;
+      progressFailure = "";
+      watchedEpisodes.clear();
+      for (const entry of entries) {
+        if (entry.completed || entry.positionSec > 0) watchedEpisodes.add(entry.episode);
+      }
+    } catch (error) {
+      if (revision === progressRevision) progressFailure = normalizeError(error).message;
+    } finally {
+      refreshing--;
+    }
+  }
+
   onMount(() => {
     const disconnect = pluginsStore.connect();
-    async function refresh() {
-      const revision = ++progressRevision;
-      try {
-        const entries = await listAnimeProgress(id);
-        if (revision !== progressRevision) return;
-        progressFailure = "";
-        watchedEpisodes.clear();
-        for (const entry of entries) {
-          if (entry.completed || entry.positionSec > 0) watchedEpisodes.add(entry.episode);
-        }
-      } catch (error) {
-        if (revision === progressRevision) progressFailure = normalizeError(error).message;
-      }
-    }
     const unsubscribe = onChange("history", refresh);
     void refresh();
     return () => {
+      disposed = true;
       progressRevision++;
       unsubscribe();
       disconnect();
@@ -78,9 +86,11 @@
     // The outgoing player may flush after the route has moved to another episode.
     const current = selectedEpisode;
     return (progress: Pick<PlaybackProgress, "completed" | "positionSec">) => {
+      if (disposed) return;
       progressRevision++;
       if (progress.completed || progress.positionSec > 0) watchedEpisodes.add(current);
       else watchedEpisodes.delete(current);
+      if (refreshing) void refresh();
     };
   });
 </script>

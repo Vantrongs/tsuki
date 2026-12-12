@@ -87,7 +87,11 @@ function requirePositiveInteger(value: number, field: string) {
   }
 }
 
-export async function recordPlaybackProgress(anime: AnimeSummary, progress: PlaybackProgress) {
+export async function recordPlaybackProgress(
+  anime: AnimeSummary,
+  progress: PlaybackProgress,
+  recordedAt = Date.now(),
+) {
   requirePositiveInteger(anime.id, "Anime ID");
   requirePositiveInteger(progress.episode, "Episode");
   const { positionSec, durationSec, episode } = progress;
@@ -99,7 +103,12 @@ export async function recordPlaybackProgress(anime: AnimeSummary, progress: Play
     throw new RangeError("Playback times must be finite and non-negative");
   }
 
-  const updatedAt = Date.now();
+  const tx = (await database()).transaction(["episodeProgress", "continueWatching"], "readwrite");
+  const episodes = tx.objectStore("episodeProgress");
+  const history = tx.objectStore("continueWatching");
+  const [ep, cw] = await Promise.all([episodes.get([anime.id, episode]), history.get(anime.id)]);
+  const updateEpisode = !ep || recordedAt >= ep.updatedAt;
+  const updateHistory = !cw || recordedAt >= cw.updatedAt;
   const entry: ContinueWatchingEntry = {
     animeId: anime.id,
     idMal: anime.idMal,
@@ -111,14 +120,13 @@ export async function recordPlaybackProgress(anime: AnimeSummary, progress: Play
     currentEpisode: episode,
     positionSec,
     durationSec,
-    updatedAt,
+    updatedAt: recordedAt,
   };
-  const record: EpisodeProgress = { ...progress, animeId: anime.id, updatedAt };
-  const tx = (await database()).transaction(["episodeProgress", "continueWatching"], "readwrite");
   const writes: Promise<unknown>[] = [tx.done];
   try {
-    writes.push(tx.objectStore("episodeProgress").put(record));
-    writes.push(tx.objectStore("continueWatching").put(entry));
+    if (updateEpisode)
+      writes.push(episodes.put({ ...progress, animeId: anime.id, updatedAt: recordedAt }));
+    if (updateHistory) writes.push(history.put(entry));
   } catch (error) {
     // A synchronous clone failure does not abort already queued requests.
     tx.abort();
@@ -126,7 +134,8 @@ export async function recordPlaybackProgress(anime: AnimeSummary, progress: Play
     throw error;
   }
   await Promise.all(writes);
-  notify("history");
+  if (updateEpisode || updateHistory) notify("history");
+  return updateEpisode;
 }
 
 export async function getEpisodeProgress(animeId: number, episode: number) {
@@ -218,15 +227,25 @@ export async function updatePluginSettings(
   notify("plugins");
 }
 
-export async function setPluginEnabled(id: string, enabled: boolean) {
+async function installation(id: string, expectedInstalledAt: number) {
   const tx = (await database()).transaction("plugins", "readwrite");
   const record = await tx.store.get(id);
-  if (!record) throw new Error(`Plugin ${id} is not installed`);
+  if (!record || record.installedAt !== expectedInstalledAt) {
+    throw new Error(
+      "The extension was removed or replaced. Review the current installation and retry.",
+    );
+  }
+  return { tx, record };
+}
+
+export async function setPluginEnabled(id: string, expectedInstalledAt: number, enabled: boolean) {
+  const { tx, record } = await installation(id, expectedInstalledAt);
   await Promise.all([tx.store.put({ ...record, enabled }), tx.done]);
   notify("plugins");
 }
 
-export async function deletePlugin(id: string) {
-  await (await database()).delete("plugins", id);
+export async function deletePlugin(id: string, expectedInstalledAt: number) {
+  const { tx } = await installation(id, expectedInstalledAt);
+  await Promise.all([tx.store.delete(id), tx.done]);
   notify("plugins");
 }

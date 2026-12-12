@@ -261,7 +261,7 @@ export class PlayerSession {
         pluginId: this.plugin?.id ?? null,
         optionLabel: this.option?.label ?? null,
       },
-      (anime, progress) => historyStore.recordProgress(anime, progress),
+      (anime, progress, recordedAt) => historyStore.recordProgress(anime, progress, recordedAt),
       this.onProgress,
     );
     this.#writer = writer;
