@@ -1,29 +1,31 @@
+(cors) {
+	header {
+		defer
+		Access-Control-Allow-Origin "{$PAGES_ORIGIN:https://notwindstone.github.io}"
+		Access-Control-Allow-Methods "GET, HEAD, POST, OPTIONS"
+		Access-Control-Allow-Headers "Authorization, Content-Type"
+	}
+	@preflight method OPTIONS
+	respond @preflight 204
+}
+
 {$TSUKI_HOST:localhost} {
 	root * /srv
 
 	@webtor path /api/v1/* /hls/*
 	handle @webtor {
-		header {
-			Access-Control-Allow-Origin "{$PAGES_ORIGIN:https://notwindstone.github.io}"
-			Access-Control-Allow-Methods "GET, HEAD, POST, OPTIONS"
-			Access-Control-Allow-Headers "Authorization, Content-Type"
-		}
-		@preflight method OPTIONS
-		respond @preflight 204
-		reverse_proxy webtor:8080 {
-			header_down -Access-Control-Allow-Origin
-			header_down -Access-Control-Allow-Methods
-			header_down -Access-Control-Allow-Headers
-		}
+		import cors
+		reverse_proxy webtor:8080
 	}
 
 	@rss {
-		method GET
-		path /nyaa
-		query page=rss
+		method GET HEAD OPTIONS
+		path /nyaa /rss/*
 	}
 	handle @rss {
+		import cors
 		rewrite * /
+		uri query page rss
 		reverse_proxy https://nyaa.si {
 			header_up Host nyaa.si
 			header_up -Cookie
@@ -35,12 +37,15 @@
 	}
 
 	# Optional Prowlarr search endpoint for indexer 1.
-	# handle /torznab {
+	# @torznab path /torznab /torznab/*
+	# handle @torznab {
+	# 	import cors
 	# 	rewrite * /1/api
 	# 	reverse_proxy prowlarr:9696
 	# }
 
 	handle_path /plugins/* {
+		import cors
 		root * /plugins
 		file_server
 	}

@@ -1,0 +1,479 @@
+import { expect, test, type Page } from "@playwright/test";
+import { mockAniList } from "./anilist";
+
+const manifest = {
+  schemaVersion: 1,
+  id: "demo",
+  name: "Demo",
+  version: "1.0.0",
+  authors: [],
+  languages: [],
+  capabilities: ["source:stream"],
+  permissions: { hosts: ["https://api.test"] },
+  entry: "https://plugins.test/demo.js",
+  settingsSchema: [{ key: "language", label: "Language", type: "text", default: "en" }],
+};
+
+async function review(page: Page, plugin = manifest) {
+  await page.route("https://plugins.test/manifest.json", (route) =>
+    route.fulfill({ json: plugin }),
+  );
+  await page.goto("/#/extensions");
+  await page.getByLabel("Manifest JSON URL").fill("https://plugins.test/manifest.json");
+  await page.getByRole("button", { name: "Review manifest" }).click();
+}
+
+async function install(page: Page, code: string, plugin = manifest) {
+  await page.route(plugin.entry, (route) => route.fulfill({ body: code }));
+  await review(page, plugin);
+  await page.getByRole("button", { name: "Install", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: "Enable " + plugin.name })).toBeChecked();
+}
+
+test("numeric search keeps exact, title and MAL-less matches and bounds the episode list", async ({
+  page,
+}) => {
+  await mockAniList(page);
+  await page.goto("/");
+  await page.getByLabel("Search anime").fill("86");
+  await expect(page.locator("article h3")).toHaveText(["Exact ID", "86 EIGHTY-SIX", "No MAL ID"]);
+  await page.getByTitle("No MAL ID").click();
+  await expect(page.getByRole("heading", { name: "Long Show" })).toBeVisible();
+  await expect(page.getByLabel("Jump to episode")).toHaveAttribute("max", "1200");
+  const list = page.getByRole("region", { name: "Episodes" });
+  await expect(list.getByRole("listitem")).toHaveCount(100);
+  await list.getByLabel("Search episodes").fill("112");
+  const episode = list.getByRole("button", { name: /^Episode 112\b/ });
+  await episode.click();
+  await expect(page).toHaveURL("/#/anime/21?ep=112");
+  await expect(episode).toHaveAttribute("aria-current", "true");
+});
+
+test("opaque worker enforces connect-src and broker permissions and cleans up", async ({
+  page,
+}) => {
+  await mockAniList(page);
+  const requests: string[] = [];
+  await page.route("https://*.test/api/*", (route) => {
+    requests.push(route.request().url());
+    return route.fulfill({ body: "Allowed", headers: { "Access-Control-Allow-Origin": "*" } });
+  });
+  await install(
+    page,
+    `
+    export async function resolve({catalog}, ctx) {
+      if (!(self instanceof DedicatedWorkerGlobalScope) || self.origin !== "null") throw Error("Wrong origin");
+      const violation = new Promise(resolve => self.addEventListener("securitypolicyviolation", resolve, {once:true}));
+      const blocked = await fetch("https://api.test/api/direct").then(() => false, () => true);
+      if (!blocked || (await violation).effectiveDirective !== "connect-src" ||
+          !(await violation).originalPolicy.includes("connect-src 'none'")) throw Error("Missing CSP");
+      const denied = await ctx.fetch("https://other.test/api/denied").then(() => "", error => error.message);
+      if (!denied.includes("Host not permitted")) throw Error("Missing host check");
+      const response = await ctx.fetch("https://api.test/api/allowed");
+      return [{ id: "ok", label: [await response.text(), catalog.malId, ...catalog.titles].join(" "),
+        source: {kind: "hls", url: "https://video.test/main.m3u8"} }];
+    }`,
+    { ...manifest, id: "kodik" },
+  );
+  await page.route("https://video.test/main.m3u8", (route) =>
+    route.fulfill({
+      body: "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200000\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nhigh.m3u8\n",
+    }),
+  );
+  await page.route("https://video.test/{high,low}.m3u8", () => {});
+  await page.evaluate(() => {
+    const original = HTMLMediaElement.prototype.canPlayType;
+    HTMLMediaElement.prototype.canPlayType = function (type) {
+      return type === "application/vnd.apple.mpegurl" ? "maybe" : original.call(this, type);
+    };
+  });
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await page.getByLabel("Search anime").fill("86");
+  await page.getByTitle("No MAL ID").click();
+  await page.getByRole("button", { name: "Demo" }).click();
+  await expect(page.getByLabel("Release")).toHaveText("Allowed 123 Long Show");
+  await expect(page.getByLabel("Quality")).toBeVisible();
+  expect(requests).toEqual(["https://api.test/api/allowed"]);
+  await expect(page.locator("iframe")).toHaveCount(0);
+});
+
+test("failed toggle rolls back and the next attempt succeeds", async ({ page }) => {
+  await install(page, "export {}");
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      IDBObjectStore.prototype.put = put;
+      throw new Error("Write refused for " + args[0].id);
+    };
+  });
+  const enabled = page.getByLabel("Enable Demo");
+  await enabled.click();
+  await expect(page.getByText("Could not change this extension.", { exact: false })).toContainText(
+    "Write refused",
+  );
+  await expect(enabled).toBeChecked();
+  await enabled.click();
+  await expect(enabled).not.toBeChecked();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+for (const change of ["disable and edit", "delete"]) {
+  test("catalog update respects concurrent " + change, async ({ page, context }) => {
+    await install(page, "export {}");
+    const other = await context.newPage();
+    const next = {
+      ...manifest,
+      version: "2.0.0",
+      settingsSchema: [
+        ...manifest.settingsSchema,
+        { key: "extra", label: "Extra", type: "text", default: "added" },
+      ],
+    };
+    await review(other, next);
+    let finish!: () => void;
+    const download = new Promise<void>((resolve) => (finish = resolve));
+    await other.route(manifest.entry, async (route) => {
+      await download;
+      await route.fulfill({ body: "export const version = 2" });
+    });
+    const started = other.waitForRequest(manifest.entry);
+    await other.getByRole("button", { name: "Update" }).click();
+    await started;
+    const enabled = other.getByLabel("Enable Demo");
+    if (change === "delete") {
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.getByRole("button", { name: "Remove" }).click();
+      await expect(enabled).toHaveCount(0);
+      finish();
+      await expect(other.getByText(/removed or updated/).first()).toBeVisible();
+      await page.reload();
+      await expect(page.getByText(/No extensions installed/)).toBeVisible();
+    } else {
+      await page.getByLabel("Enable Demo").uncheck();
+      await expect(enabled).not.toBeChecked();
+      await page.locator("summary").click();
+      await page.getByLabel("Language").fill("fr");
+      await page.getByRole("button", { name: "Save settings" }).click();
+      await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+      finish();
+      await expect(page.getByRole("heading", { name: "Demo v2.0.0" })).toBeVisible();
+      await expect(page.getByLabel("Enable Demo")).not.toBeChecked();
+      await expect(page.getByLabel("Language")).toHaveValue("fr");
+      await expect(page.getByLabel("Extra")).toHaveValue("added");
+    }
+  });
+}
+
+test("uncommitted settings survive an earlier save and another tab's changes", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/#/settings");
+  const other = await context.newPage();
+  await other.goto("/#/settings");
+  const fields = ["Webtor base URL", "Webtor API key", "CORS proxy URL", "Plugin catalog URL"];
+  for (const name of fields) {
+    await page.getByLabel(name).evaluate((element) => {
+      const input = element as HTMLInputElement;
+      input.value = "https://previous.test";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      input.value = "https://draft.test";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await expect(other.getByLabel(name)).toHaveValue("https://previous.test");
+  }
+  await other.getByLabel("History Page Size").selectOption("12");
+  await expect(page.getByLabel("History Page Size")).toHaveValue("12");
+  for (const name of fields) await expect(page.getByLabel(name)).toHaveValue("https://draft.test");
+});
+
+async function historyDatabase(page: Page) {
+  await page.goto("/");
+  await expect(page.getByText("Search for an anime", { exact: false })).toBeVisible();
+  return page.evaluateHandle(
+    () =>
+      new Promise<IDBDatabase>((resolve, reject) => {
+        const open = indexedDB.open("tsuki-v2");
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      }),
+  );
+}
+
+test("failed pagination keeps page one visible and retries page two", async ({ page }) => {
+  const db = await historyDatabase(page);
+  await db.evaluate((database) => {
+    const tx = database.transaction("continueWatching", "readwrite");
+    for (let id = 1; id <= 25; id++) {
+      tx.objectStore("continueWatching").put({
+        animeId: id,
+        title: "Show " + id,
+        currentEpisode: 1,
+        updatedAt: id,
+        coverImage: null,
+        status: null,
+        averageScore: null,
+        episodes: 12,
+      });
+    }
+    tx.oncomplete = () => {
+      const channel = new BroadcastChannel("tsuki-v2-sync");
+      channel.postMessage("history");
+      channel.close();
+    };
+  });
+  await expect(page.getByTitle("Show 25", { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const open = IDBIndex.prototype.openCursor;
+    IDBIndex.prototype.openCursor = function () {
+      IDBIndex.prototype.openCursor = open;
+      throw new Error("Page read failed");
+    };
+  });
+  const current = page.getByLabel("History pages").locator('[aria-current="page"]');
+  await page.getByLabel("Next page").click();
+  await expect(page.getByRole("alert")).toContainText("Page read failed");
+  await expect(current).toHaveText("1");
+  await expect(page.getByTitle("Show 25", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Retry loading history" }).click();
+  await expect(current).toHaveText("2");
+  await expect(page.locator("article h3")).toHaveText(["Show 1"]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+async function openStream(page: Page) {
+  await mockAniList(page);
+  await page.route("https://video.test/sample.mp4", () => {});
+  await page.goto("/#/anime/21");
+  await page.getByLabel("Magnet or stream URL").fill("https://video.test/sample.mp4");
+  await page.getByRole("button", { name: "Load stream" }).click();
+  await page.locator("video").evaluate((video: HTMLVideoElement) => {
+    Object.defineProperties(video, {
+      readyState: { value: HTMLMediaElement.HAVE_METADATA },
+      duration: { value: 100 },
+      currentTime: { value: 0, writable: true },
+    });
+  });
+}
+
+function seek(page: Page, time: number) {
+  return page.locator("video").evaluate((video: HTMLVideoElement, value) => {
+    video.currentTime = value;
+    video.dispatchEvent(new Event("seeked"));
+  }, time);
+}
+
+test("automatic restore and disposal leave another tab's progress alone, user seeks can reset it", async ({
+  page,
+  context,
+}) => {
+  const db = await historyDatabase(page);
+  const position = () =>
+    db.evaluate(
+      (database) =>
+        new Promise<number>((resolve, reject) => {
+          const read = database
+            .transaction("episodeProgress")
+            .objectStore("episodeProgress")
+            .get([21, 1]);
+          read.onsuccess = () => resolve(read.result.positionSec);
+          read.onerror = () => reject(read.error);
+        }),
+    );
+  await openStream(page);
+  await seek(page, 25);
+  await expect(page.getByText("Playback recorded")).toBeAttached();
+  const other = await context.newPage();
+  await openStream(other);
+  await seek(page, 70);
+  await expect.poll(position).toBe(70);
+  const restore = await other.locator("video").evaluate((video: HTMLVideoElement) => {
+    for (const event of ["loadedmetadata", "timeupdate", "seeked", "timeupdate"]) {
+      video.dispatchEvent(new Event(event));
+    }
+    return video.currentTime;
+  });
+  expect(restore).toBe(25);
+  await other.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(other.locator("article")).toContainText("70% watched");
+  expect(await position()).toBe(70);
+  await other.goto("/#/anime/21");
+  await expect(other.getByText("Playback recorded")).toBeAttached();
+  await seek(page, 0);
+  await expect(other.getByText("Playback recorded")).toHaveCount(0);
+  expect(await position()).toBe(0);
+});
+
+test("a failed progress write stays unrecorded and retries on disposal", async ({ page }) => {
+  await openStream(page);
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function () {
+      IDBObjectStore.prototype.put = put;
+      throw new Error("Write refused");
+    };
+  });
+  const logged = page.waitForEvent("console", (message) =>
+    message.text().includes("Could not save playback progress"),
+  );
+  await seek(page, 45);
+  await logged;
+  await expect(page.getByText("Playback recorded")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.locator("article")).toContainText("45% watched");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("detail and unrelated plugin updates keep the video and converted tracks alive", async ({
+  page,
+  context,
+}) => {
+  let finish!: () => void;
+  await mockAniList(page, new Promise<void>((resolve) => (finish = resolve)));
+  await page.route("https://video.test/sample.mp4", () => {});
+  await page.route("https://video.test/sub.srt", (route) =>
+    route.fulfill({ body: "1\n00:00:00,000 --> 00:00:01,000\nHello" }),
+  );
+  await page.route("https://video.test/sub.ass", (route) =>
+    route.fulfill({ body: "Dialogue: 0,0:00:02.30,0:00:04.45,Default,,0,0,0,,World" }),
+  );
+  await page.route("https://video.test/missing.srt", (route) => route.fulfill({ status: 404 }));
+  await install(
+    page,
+    `
+    export function resolve() {
+      return [{ id: "1", label: "Video", source: {
+        kind: "mp4", url: "https://video.test/sample.mp4",
+        subtitles: ["sub.srt", "sub.ass", "missing.srt"].map(name => ({
+          label: name, language: "en", url: "https://video.test/" + name, format: name.split(".")[1],
+        })),
+      }}];
+    }`,
+  );
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await page.getByLabel("Search anime").fill("86");
+  await page.getByTitle("No MAL ID").click();
+  await page.getByRole("button", { name: "Demo" }).click();
+  await expect(page.locator("track")).toHaveCount(2);
+  await expect(page.getByRole("alert")).toContainText("missing.srt. HTTP 404");
+  const urls = await page
+    .locator("track")
+    .evaluateAll((tracks: HTMLTrackElement[]) => tracks.map((t) => t.src));
+  const readTracks = () =>
+    page.evaluate(
+      (sources) =>
+        Promise.all(
+          sources.map(async (url) => {
+            try {
+              return await (await fetch(url)).text();
+            } catch {
+              return null;
+            }
+          }),
+        ),
+      urls,
+    );
+  expect(await readTracks()).toEqual([
+    expect.stringContaining("Hello"),
+    expect.stringContaining("World"),
+  ]);
+  finish();
+  await expect(page.locator("video")).toHaveAttribute("aria-label", "Long Show · Episode 1");
+  const other = await context.newPage();
+  await install(other, "export {}", { ...manifest, id: "second", name: "Second" });
+  await expect(page.getByRole("button", { name: "Second" })).toBeVisible();
+  expect(
+    await page
+      .locator("track")
+      .evaluateAll((tracks: HTMLTrackElement[]) => tracks.map((t) => t.src)),
+  ).toEqual(urls);
+  await page.locator("video").evaluate((video) => {
+    Object.defineProperties(video, { readyState: { value: 1 }, currentTime: { value: 20 } });
+    video.dispatchEvent(new Event("pause"));
+  });
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.locator("article h3")).toHaveText("Long Show");
+  expect(await readTracks()).toEqual([null, null]);
+});
+
+test("returning to a previously saved time retries after a superseded write", async ({ page }) => {
+  await openStream(page);
+  await seek(page, 25);
+  await expect(page.getByText("Playback recorded")).toBeAttached();
+  const logged = page.waitForEvent("console", (message) =>
+    message.text().includes("Could not save playback progress"),
+  );
+  await page.locator("video").evaluate((video: HTMLVideoElement) => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (args[0].positionSec === 25) {
+        IDBObjectStore.prototype.put = put;
+        throw new Error("Write refused");
+      }
+      return put.apply(this, args);
+    };
+    for (const time of [70, 25]) {
+      video.currentTime = time;
+      video.dispatchEvent(new Event("seeked"));
+    }
+  });
+  await logged;
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.locator("article")).toContainText("25% watched");
+});
+
+test("native-only HLS receives Webtor VTT, SRT and ASS sidecars from the same season", async ({
+  page,
+}) => {
+  await mockAniList(page);
+  await page.goto("/#/settings");
+  await page.getByLabel("Webtor base URL").fill("https://webtor.test");
+  await page.getByLabel("Webtor base URL").blur();
+  await page.evaluate(() => {
+    for (const key of ["MediaSource", "ManagedMediaSource", "WebKitMediaSource"]) {
+      Reflect.deleteProperty(window, key);
+    }
+    HTMLMediaElement.prototype.canPlayType = (type) =>
+      type === "application/vnd.apple.mpegurl" ? "maybe" : "";
+  });
+  const files = [
+    "Season 1/01.mkv",
+    "Season 1/01.en.vtt",
+    "Season 1/01.ru.srt",
+    "Season 1/01.ja.ass",
+    "Season 2/01.en.vtt",
+  ];
+  const exports: string[] = [];
+  await page.route("https://webtor.test/api/v1/resource**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/resource")) return route.fulfill({ json: { id: "r" } });
+    if (path.endsWith("/list"))
+      return route.fulfill({ json: files.map((path, id) => ({ path, id })) });
+    const id = path.split("/").at(-1)!;
+    exports.push(id);
+    return route.fulfill({ json: { url: id === "0" ? "/play.m3u8" : "/track/" + id } });
+  });
+  await page.route("https://webtor.test/play.m3u8", () => {});
+  await page.route("https://webtor.test/track/1", (route) => route.fulfill({ body: "WEBVTT\n\n" }));
+  await page.route("https://webtor.test/track/2", (route) =>
+    route.fulfill({ body: "1\n00:00:00,000 --> 00:00:01,000\nHello" }),
+  );
+  await page.route("https://webtor.test/track/3", (route) =>
+    route.fulfill({ body: "Dialogue: 0,0:00:02.30,0:00:04.45,Default,,0,0,0,,World" }),
+  );
+  await page.goto("/#/anime/21");
+  await page.getByLabel("Magnet or stream URL").fill("magnet:?xt=urn:btih:" + "a".repeat(40));
+  await page.getByRole("button", { name: "Load stream" }).click();
+  await expect(page.locator("video")).toHaveAttribute("src", "https://webtor.test/play.m3u8");
+  await expect(page.locator("track")).toHaveCount(3);
+  await expect(page.locator('track[srclang="en"]')).toHaveAttribute(
+    "src",
+    "https://webtor.test/track/1",
+  );
+  for (const lang of ["ru", "ja"])
+    await expect(page.locator('track[srclang="' + lang + '"]')).toHaveAttribute("src", /^blob:/);
+  expect(exports).toEqual(["0", "1", "2", "3"]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});

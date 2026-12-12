@@ -32,6 +32,11 @@
   const selected = $derived(
     plugins.find((plugin) => plugin.id === pluginId && !missingMal(plugin)) ?? null,
   );
+  const sourceId = $derived(selected?.id);
+  const version = $derived(selected?.manifest.version);
+  const entry = $derived(selected?.manifest.entry);
+  const bundle = $derived(selected?.bundleCode);
+  const settings = $derived(JSON.stringify(selected?.settings ?? null));
   const title = $derived(anime.title + " · Episode " + episode);
   const tab =
     "rounded-lg px-3 py-2 font-medium hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-60 aria-pressed:bg-rose-100 aria-pressed:text-rose-800 dark:hover:bg-neutral-800 dark:aria-pressed:bg-rose-950 dark:aria-pressed:text-rose-200";
@@ -59,15 +64,24 @@
   }
 
   $effect.pre(() => {
-    const plugin = selected;
-    const number = episode;
-    const id = animeId;
+    // Cross-tab hydration replaces records even when the active source is unchanged.
+    void animeId;
+    void episode;
+    void sourceId;
+    void version;
+    void entry;
+    void bundle;
+    void settings;
     const current = untrack(
-      () => new PlayerSession({ ...anime, id }, number, plugin, onProgress, onEpisodeChange),
+      () => new PlayerSession(anime, episode, selected, onProgress, onEpisodeChange),
     );
     session = current;
     untrack(() => current.resolve());
     return () => current.dispose();
+  });
+
+  $effect.pre(() => {
+    if (session) session.anime = anime;
   });
 </script>
 
@@ -198,7 +212,10 @@
             playsinline
             preload="metadata"
             aria-label={title}
-            crossorigin={player.file || player.tracks.length ? "anonymous" : undefined}
+            crossorigin={player.file ||
+            media.source.subtitles?.some((track) => track.format === "vtt")
+              ? "anonymous"
+              : undefined}
           >
             {#each player.tracks as track}
               <track

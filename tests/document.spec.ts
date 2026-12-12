@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { mockAniList } from "./anilist";
 
 test("hash routes keep the document in normal flow", async ({ page }) => {
+  await mockAniList(page);
   for (const [hash, name] of [
     ["#/", "home"],
     ["#/extensions", "extensions"],
@@ -16,14 +18,35 @@ test("hash routes keep the document in normal flow", async ({ page }) => {
   }
 });
 
-test("uses the saved theme before the app loads", async ({ page }) => {
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.addInitScript(() => localStorage.setItem("tsuki:theme", "dark"));
-  await page.route("**/*.js", (route) => route.abort());
+for (const theme of ["light", "dark"] as const) {
+  test("uses saved " + theme + " theme before the app loads", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme === "light" ? "dark" : "light" });
+    await page.addInitScript((value) => localStorage.setItem("tsuki:theme", value), theme);
+    await page.route("**/*.js", (route) => route.abort());
+    await page.goto("/");
+    await expect(page.locator("#tsuki_app")).toBeEmpty();
+    await expect(page.locator("html")).toHaveCSS(
+      "background-color",
+      theme === "light" ? "rgb(255, 255, 255)" : "rgb(10, 10, 10)",
+    );
+    await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
+  });
+}
+
+test("Home makes no external requests before a search", async ({ page, baseURL }) => {
+  const requests: string[] = [];
+  const scripts: string[] = [];
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().resourceType() === "script") scripts.push(url.pathname);
+    if (url.origin === baseURL) return route.continue();
+    requests.push(url.href);
+    return route.abort();
+  });
   await page.goto("/");
-  await expect(page.locator("#tsuki_app")).toBeEmpty();
-  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(10, 10, 10)");
-  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await expect(page.getByText("Search for an anime", { exact: false })).toBeVisible();
+  expect(requests).toEqual([]);
+  expect(scripts.some((path) => path.includes("/hls-"))).toBe(false);
 });
 
 test("follows system preferences and shares changes across tabs", async ({ page, context }) => {

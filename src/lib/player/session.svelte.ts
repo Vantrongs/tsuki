@@ -14,6 +14,7 @@ import type {
 import type { EpisodeProgress } from "@/types/storage";
 import type { EmbedEvent } from "./embed-bridge";
 import { isVideoFile, matchingSubtitles, pickBestTorrentFile } from "./filename-match";
+import { toVttTrackUrl } from "./subtitles";
 import { WebtorClient, type WebtorFileItem } from "./webtor";
 
 type Progress = Pick<EpisodeProgress, "positionSec" | "durationSec" | "completed">;
@@ -69,14 +70,17 @@ export class PlayerSession {
   #controller?: AbortController;
   #torrent?: Torrent;
   #video?: HTMLVideoElement;
+  #trackUrls = new Map<string, string>();
   #position: number | null = null;
   #duration: number | null = null;
   #ended = false;
-  #saved?: Progress;
+  #committed?: { token: number; progress: Progress };
+  #inFlight?: Progress;
+  #writeToken = 0;
   #lastSave = 0;
 
   constructor(
-    readonly anime: AnimeSummary,
+    public anime: AnimeSummary,
     readonly episode: number,
     readonly plugin: InstalledPluginRecord | null,
     readonly onProgress?: (progress: Progress) => void,
@@ -84,10 +88,10 @@ export class PlayerSession {
   ) {}
 
   #stopPlayback() {
-    this.#id = ++sessionId;
     this.#controller?.abort();
     this.#controller = undefined;
-    this.#flush();
+    void this.#flush();
+    this.#id = ++sessionId;
     this.hls?.destroy();
     this.hls = null;
     const video = this.#video;
@@ -100,10 +104,14 @@ export class PlayerSession {
     }
     this.#position = this.#duration = null;
     this.#ended = false;
-    this.#saved = undefined;
+    this.#committed = this.#inFlight = undefined;
     this.media = null;
     this.levels = this.audio = this.subtitles = [];
     this.level = this.audioIndex = this.subtitleIndex = -1;
+    for (const [source, url] of this.#trackUrls) {
+      if (source !== url) URL.revokeObjectURL(url);
+    }
+    this.#trackUrls.clear();
     this.tracks = [];
     this.error = this.subtitleError = this.loading = "";
   }
@@ -126,7 +134,7 @@ export class PlayerSession {
     document.addEventListener(
       "visibilitychange",
       () => {
-        if (document.hidden) this.#flush();
+        if (document.hidden) void this.#flush();
       },
       { signal },
     );
@@ -226,16 +234,28 @@ export class PlayerSession {
     await this.#play({ kind: "hls", ...stream }, signal);
     signal.throwIfAborted();
     for (const sub of matchingSubtitles(torrent.files, file)) {
-      if (!/\.vtt$/i.test(sub.path)) continue;
-      try {
-        const track = await client.exportSubtitle(resourceId, sub, signal);
-        signal.throwIfAborted();
-        if (!this.tracks.some((item) => item.url === track.url))
-          this.tracks = [...this.tracks, track];
-      } catch (error) {
-        signal.throwIfAborted();
-        this.subtitleError = normalizeError(error).message;
-      }
+      await this.#addTrack(sub.name, client.exportSubtitle(resourceId, sub, signal), signal);
+    }
+  }
+
+  async #addTrack(
+    label: string,
+    input: SubtitleTrack | Promise<SubtitleTrack>,
+    signal: AbortSignal,
+  ) {
+    try {
+      const track = await input;
+      signal.throwIfAborted();
+      if (this.#trackUrls.has(track.url)) return;
+      const url = await toVttTrackUrl(track, signal);
+      if (signal.aborted && url !== track.url) URL.revokeObjectURL(url);
+      signal.throwIfAborted();
+      this.#trackUrls.set(track.url, url);
+      this.tracks = [...this.tracks, { ...track, format: "vtt", url }];
+    } catch (error) {
+      signal.throwIfAborted();
+      this.subtitleError =
+        "Could not load subtitles for " + label + ". " + normalizeError(error).message;
     }
   }
 
@@ -244,24 +264,24 @@ export class PlayerSession {
     const saved = await getEpisodeProgress(this.anime.id, this.episode);
     signal.throwIfAborted();
     const resumeAt = saved && !saved.completed && saved.positionSec > 5 ? saved.positionSec : 0;
-    this.tracks =
-      source.kind === "embed" ? [] : (source.subtitles ?? []).filter((t) => t.format === "vtt");
     this.media = { source, resumeAt, signal };
     this.loading = "";
+    if (source.kind === "embed") return;
+    for (const track of source.subtitles ?? []) {
+      await this.#addTrack(track.label, track, signal);
+    }
   }
 
-  #flush() {
-    const video = this.#video;
-    if (video && video.readyState >= 1 && Number.isFinite(video.currentTime)) {
-      this.#position = video.currentTime;
-      if (Number.isFinite(video.duration)) this.#duration = video.duration;
-    }
+  async #flush() {
     const positionSec = this.#position;
     const durationSec = this.#duration;
-    if (positionSec === null || (!positionSec && !this.#saved && !this.#ended)) return;
+    if (positionSec === null) return;
     const completed =
       this.#ended || (!!durationSec && positionSec / durationSec >= completionRatio);
-    const previous = this.#saved;
+    // A superseded write can reach storage even if the latest seek fails.
+    const previous =
+      this.#inFlight ??
+      (this.#committed?.token === this.#writeToken ? this.#committed.progress : undefined);
     if (
       previous &&
       previous.positionSec === positionSec &&
@@ -270,14 +290,25 @@ export class PlayerSession {
     )
       return;
     const progress = { positionSec, durationSec, completed };
+    const token = ++this.#writeToken;
+    const id = this.#id;
     this.#lastSave = performance.now();
-    this.#saved = progress;
-    void historyStore.recordProgress(this.anime, {
-      episode: this.episode,
-      pluginId: this.plugin?.id ?? null,
-      optionLabel: this.option?.label ?? null,
-      ...progress,
-    });
+    this.#inFlight = progress;
+    try {
+      await historyStore.recordProgress(this.anime, {
+        episode: this.episode,
+        pluginId: this.plugin?.id ?? null,
+        optionLabel: this.option?.label ?? null,
+        ...progress,
+      });
+    } catch (error) {
+      if (token === this.#writeToken) this.#inFlight = undefined;
+      console.error("Could not save playback progress", error);
+      return;
+    }
+    if (token !== this.#writeToken) return;
+    this.#inFlight = undefined;
+    if (id === this.#id) this.#committed = { token, progress };
     this.onProgress?.(progress);
   }
 
@@ -285,7 +316,7 @@ export class PlayerSession {
     this.#position = position;
     if (duration !== undefined && Number.isFinite(duration)) this.#duration = duration;
     this.#ended = ended;
-    if (immediate || performance.now() - this.#lastSave >= saveIntervalMs) this.#flush();
+    if (immediate || performance.now() - this.#lastSave >= saveIntervalMs) void this.#flush();
   }
 
   embedEvent(event: EmbedEvent, signal: AbortSignal) {
@@ -297,7 +328,7 @@ export class PlayerSession {
           this.#update(event.positionSec, this.#duration ?? undefined, false);
         break;
       case "pause":
-        this.#flush();
+        void this.#flush();
         break;
       case "ended":
         this.#update(this.#duration ?? this.#position ?? 0, undefined, true, true);
@@ -317,18 +348,33 @@ export class PlayerSession {
     const { source, resumeAt, signal } = media;
     if (signal.aborted || source.kind === "embed") return;
     this.#video = video;
+    let restoring = false;
+    let lastTime = 0;
     video.addEventListener(
       "loadedmetadata",
       () => {
-        if (resumeAt) video.currentTime = resumeAt;
+        if (resumeAt) {
+          restoring = true;
+          video.currentTime = resumeAt;
+        }
       },
       { signal, once: true },
     );
     const update = (event: Event) => {
-      if (video.readyState >= 1 && Number.isFinite(video.currentTime)) {
-        const ended = event.type === "ended" || video.ended;
-        this.#update(video.currentTime, video.duration, event.type !== "timeupdate", ended);
+      if (video.readyState < 1 || !Number.isFinite(video.currentTime)) return;
+      if (restoring && event.type === "seeked") {
+        restoring = false;
+        lastTime = video.currentTime;
+        return;
       }
+      if (
+        event.type === "timeupdate" &&
+        (restoring || video.paused || video.seeking || video.currentTime <= lastTime)
+      )
+        return;
+      lastTime = video.currentTime;
+      const ended = event.type === "ended" || video.ended;
+      this.#update(video.currentTime, video.duration, event.type !== "timeupdate", ended);
     };
     for (const name of ["timeupdate", "pause", "ended", "seeked"]) {
       video.addEventListener(name, update, { signal });
@@ -342,7 +388,7 @@ export class PlayerSession {
       },
       { signal },
     );
-    if (source.kind === "mp4" || video.canPlayType("application/vnd.apple.mpegurl")) {
+    if (source.kind === "mp4") {
       video.src = source.url;
     } else {
       void this.#attachHls(video, source.url, signal).catch((error) => {
@@ -354,8 +400,12 @@ export class PlayerSession {
   async #attachHls(video: HTMLVideoElement, url: string, signal: AbortSignal) {
     const { default: Hls } = await import("hls.js");
     signal.throwIfAborted();
-    if (!Hls.isSupported())
-      throw new Error("HLS is unavailable in this browser. Try a direct MP4 release.");
+    if (!Hls.isSupported()) {
+      if (!video.canPlayType("application/vnd.apple.mpegurl"))
+        throw new Error("HLS is unavailable in this browser. Try a direct MP4 release.");
+      video.src = url;
+      return;
+    }
     const hls = new Hls();
     this.hls = hls;
     const refresh = () => {

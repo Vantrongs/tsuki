@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { PlaybackOption, PluginManifestV1 } from "@/types/plugin";
 import {
   diffPermissions,
+  pluginSettings,
   isHostPermitted,
   validateManifestV1,
   validatePlaybackOptions,
@@ -187,4 +188,39 @@ test("fails the entire result for malformed metadata, URLs or subtitle tracks", 
   ]) {
     expect(() => validatePlaybackOptions([{ ...item, source }], [embed])).toThrow();
   }
+});
+
+test("updates keep compatible edits and default new or incompatible fields", () => {
+  const language = { type: "select", key: "language", label: "Language" } as const;
+  const enabled = { type: "boolean", key: "enabled", label: "Enabled", default: true } as const;
+  expect(
+    pluginSettings(
+      {
+        ...manifest,
+        settingsSchema: [
+          enabled,
+          { ...language, options: [{ label: "English", value: "en" }], default: "en" },
+          { type: "text", key: "changed", label: "Changed", default: "new" },
+          { type: "text", key: "added", label: "Added", default: "new" },
+        ],
+      },
+      {
+        id: manifest.id,
+        enabled: false,
+        installedAt: 1,
+        updatedAt: 1,
+        bundleCode: null,
+        manifest: {
+          ...manifest,
+          settingsSchema: [
+            enabled,
+            { ...language, options: [{ label: "French", value: "fr" }] },
+            { type: "secret", key: "changed", label: "Changed" },
+            { type: "text", key: "removed", label: "Removed" },
+          ],
+        },
+        settings: { enabled: false, language: "fr", changed: "old", removed: "old" },
+      },
+    ),
+  ).toEqual({ enabled: false, language: "en", changed: "new", added: "new" });
 });

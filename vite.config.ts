@@ -8,5 +8,6 @@ export default defineConfig({
   plugins: [svelte(), tailwindcss()],
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "./src") } },
   define: { __GIT_SHA__: JSON.stringify(process.env.GITHUB_SHA?.slice(0, 7) || "dev") },
-  build: { target: "es2022" },
+  // The full, lazy hls.js module includes alternate audio and subtitle support.
+  build: { target: "es2022", chunkSizeWarningLimit: 600 },
 });

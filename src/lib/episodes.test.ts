@@ -60,3 +60,19 @@ test("ranges cover every episode exactly once including the last partial group",
   expect(getEpisodeRanges(4, 2)[1]).toEqual({ start: 3, end: 4, label: "3–4" });
   expect(() => getEpisodeRanges(4, 0)).toThrow(RangeError);
 });
+
+test("only whole episode labels can supply stream metadata", () => {
+  const full = { title: "Episode 12 — Departure", url: "/12", thumbnail: null };
+  const special = { ...full, title: "Episode 12.5 - Special", url: "/special" };
+  const extra = { ...full, title: "Episode 12a", url: "/extra" };
+  for (const streamingEpisodes of [
+    [special, full],
+    [full, special],
+    [full, extra],
+  ]) {
+    expect(buildEpisodes({ ...show, streamingEpisodes })[11]).toMatchObject({
+      description: "Departure",
+      url: "/12",
+    });
+  }
+});

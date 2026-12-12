@@ -1,3 +1,4 @@
+import { settingsStore } from "@/stores/settings.svelte";
 import type { InstalledPluginRecord, PlaybackOption, ResolveRequest } from "@/types/plugin";
 import { loadPluginCode } from "./catalog";
 import { isHostPermitted, parsePluginUrl, validatePlaybackOptions } from "./manifest";
@@ -111,7 +112,7 @@ export async function resolveFromPlugin(
 ): Promise<PlaybackOption[]> {
   signal.throwIfAborted();
   const proxyUrl = plugin.manifest.permissions.needsProxy
-    ? (await import("@/stores/settings.svelte")).settingsStore.settings.corsProxyUrl
+    ? settingsStore.settings.corsProxyUrl
     : "";
   const broker = createPluginBroker(plugin, signal, proxyUrl);
   try {

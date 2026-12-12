@@ -66,3 +66,9 @@ test("pairs external subtitle formats without crossing episodes or seasons", () 
     file("Film.en.vtt"),
   ]);
 });
+
+test("checks season directories before matching identical stems or episode numbers", () => {
+  const matches = ["Season 01/01.en.vtt", "S01/E01.ass", "subs/01.srt"].map(file);
+  const others = ["Season 2/01.en.vtt", "S02/01.ass", "Season 2/E01.srt"].map(file);
+  expect(matchingSubtitles([...matches, ...others], file("Season 1/01.mkv"))).toEqual(matches);
+});

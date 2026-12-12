@@ -98,14 +98,15 @@ test("parses direct and array exports, tolerates absent optional metadata and re
   await expect(client.exportFileStream("x", "0", signal)).rejects.toThrow("no playable");
 });
 
-test("exports an external WebVTT file", async () => {
+test.each(["vtt", "srt", "ass"])("exports an external %s file", async (format) => {
   mockFetch().mockResolvedValueOnce(Response.json({ exports: { download: { url: "/tracks/1" } } }));
-  const file = { id: "1", path: "1.en.vtt", name: "1.en.vtt", size: 5, mediaFormat: "" };
+  const name = "1.en." + format.toUpperCase();
+  const file = { id: "1", path: name, name, size: 5, mediaFormat: "" };
   expect(await new WebtorClient(config).exportSubtitle("r", file, signal)).toEqual({
     url: "https://webtor.test/tracks/1",
     label: file.name,
     language: "en",
-    format: "vtt",
+    format,
   });
 });
 
@@ -120,6 +121,8 @@ test.each(["localhost", "127.0.0.1"])("allows a keyless local proxy on %s", asyn
 test.each([
   ["", "missing-url"],
   ["invalid", "missing-url"],
+  ["https://webtor.test/?", "missing-url"],
+  ["https://webtor.test/#", "missing-url"],
   ["http://lan.test", "mixed-content"],
   ["http://localhost.example", "mixed-content"],
   ["ftp://host.test", "mixed-content"],

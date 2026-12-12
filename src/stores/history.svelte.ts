@@ -8,18 +8,20 @@ class HistoryStore extends StorageState {
   totalCount = $state(0);
   page = $state(1);
   #pageSize?: number;
+  #requestedPage = 1;
 
   loadPage(page: number, pageSize: number) {
-    this.page = page;
+    this.#requestedPage = page;
     this.#pageSize = pageSize;
     return this.load(db.getContinueWatchingPage(page, pageSize), ({ entries, totalCount }) => {
+      this.page = page;
       this.entries = entries;
       this.totalCount = totalCount;
-    });
+    }).catch((error) => console.error("Could not load history", error));
   }
 
   #refresh() {
-    if (this.#pageSize) return this.loadPage(this.page, this.#pageSize);
+    if (this.#pageSize) return this.loadPage(this.#requestedPage, this.#pageSize);
   }
 
   connect() {

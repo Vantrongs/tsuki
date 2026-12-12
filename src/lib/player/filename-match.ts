@@ -65,20 +65,21 @@ export function pickBestTorrentFile(
   return best;
 }
 
-function season(name: string) {
-  return name.match(/(?:^|[^a-z0-9])s(\d+)[ ._-]*e\d/)?.[1];
+function season(path: string) {
+  const match = /(?:^|[^a-z0-9])s(?:eason)?[ ._-]*(\d+)(?=e\d|[^a-z0-9]|$)/i.exec(path);
+  return match ? Number(match[1]) : null;
 }
 
 export function matchingSubtitles(files: WebtorFileItem[], video: WebtorFileItem) {
   const base = stem(video.path);
   const episode = extractEpisodeNumberFromFilename(video.path);
-  const videoSeason = season(base);
+  const videoSeason = season(video.path);
   return files.filter(({ path }) => {
     if (!isSubtitleFile(path)) return false;
+    const subSeason = season(path);
+    if (videoSeason !== null && subSeason !== null && videoSeason !== subSeason) return false;
     const sub = stem(path);
     if (sub === base || sub.startsWith(base + ".")) return true;
-    if (episode === null || episode !== extractEpisodeNumberFromFilename(path)) return false;
-    const subSeason = season(sub);
-    return !videoSeason || !subSeason || Number(videoSeason) === Number(subSeason);
+    return episode !== null && episode === extractEpisodeNumberFromFilename(path);
   });
 }

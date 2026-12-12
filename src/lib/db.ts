@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { pluginSettings } from "./plugins/manifest";
 import type { AnimeSummary } from "@/types/anime";
-import type { InstalledPluginRecord } from "@/types/plugin";
+import type { InstalledPluginRecord, PluginManifestV1 } from "@/types/plugin";
 import type { ContinueWatchingEntry, EpisodeProgress, Settings } from "@/types/storage";
 
 interface TsukiDB extends DBSchema {
@@ -165,8 +166,30 @@ export async function listPlugins() {
   return (await database()).getAll("plugins");
 }
 
-export async function putPlugin(record: InstalledPluginRecord) {
-  await (await database()).put("plugins", record);
+export async function installPlugin(record: InstalledPluginRecord) {
+  await (await database()).add("plugins", record);
+  notify("plugins");
+}
+
+export async function updateInstalledPlugin(
+  id: string,
+  expectedUpdatedAt: number,
+  nextManifest: PluginManifestV1,
+  nextBundleCode: string,
+) {
+  const tx = (await database()).transaction("plugins", "readwrite");
+  const live = await tx.store.get(id);
+  if (!live || live.updatedAt !== expectedUpdatedAt) {
+    throw new Error("The extension was removed or updated during download. Review it and retry.");
+  }
+  const record = {
+    ...live,
+    manifest: nextManifest,
+    bundleCode: nextBundleCode,
+    settings: pluginSettings(nextManifest, live),
+    updatedAt: Math.max(Date.now(), live.updatedAt + 1),
+  };
+  await Promise.all([tx.store.put(record), tx.done]);
   notify("plugins");
 }
 
@@ -177,7 +200,8 @@ export async function updatePlugin(
   const tx = (await database()).transaction("plugins", "readwrite");
   const record = await tx.store.get(id);
   if (!record) throw new Error(`Plugin ${id} is not installed`);
-  await Promise.all([tx.store.put({ ...record, ...patch, updatedAt: Date.now() }), tx.done]);
+  // Only a new bundle or manifest invalidates a pending catalog update.
+  await Promise.all([tx.store.put({ ...record, ...patch }), tx.done]);
   notify("plugins");
 }
 

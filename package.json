@@ -12,7 +12,7 @@
     "fmt": "bun fmt --no-script",
     "fmt:check": "bun fmt --no-script --check",
     "test:unit": "bun test --parallel src",
-    "test:e2e": "bunx playwright test"
+    "test:e2e": "bun run build && bunx playwright test"
   },
   "dependencies": {
     "hls.js": "^1.7.5",

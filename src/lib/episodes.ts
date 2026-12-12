@@ -5,7 +5,7 @@ export function buildEpisodes(anime: AnimeDetail | AnimeSummary): EpisodeItem[] 
   let highest: number | undefined;
   if ("streamingEpisodes" in anime) {
     for (const { title, thumbnail, url } of anime.streamingEpisodes) {
-      const match = /^Episode\s+(\d+)(?:\s*[-:]\s*(.*))?/i.exec(title);
+      const match = /^Episode\s+(\d+)\s*(?:[-:–—]\s*(.*))?$/i.exec(title);
       if (!match) continue;
       const number = Number(match[1]);
       if (!Number.isSafeInteger(number) || number < 1) continue;

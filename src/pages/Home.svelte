@@ -13,7 +13,7 @@
   const grid = "mt-5 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6";
   const pageSize = $derived(settingsStore.settings.historyPageSize);
   const totalPages = $derived(Math.max(1, Math.ceil(historyStore.totalCount / pageSize)));
-  let page = $state(1);
+  let requestedPage = $state(1);
   let query = $state("");
   let attempt = $state(0);
   let results = $state.raw<AnimeSummary[] | null>(null);
@@ -22,11 +22,11 @@
   onMount(() => historyStore.connect());
 
   $effect(() => {
-    if (page > totalPages) page = totalPages;
+    if (requestedPage > totalPages) requestedPage = totalPages;
   });
 
   $effect(() => {
-    void historyStore.loadPage(page, pageSize);
+    void historyStore.loadPage(requestedPage, pageSize);
   });
 
   $effect(() => {
@@ -59,20 +59,28 @@
 <section class="mt-10">
   {#if !query.trim()}
     <h2 class="text-xl font-semibold tracking-tight">Continue Watching</h2>
+    {#if historyStore.error}
+      <div role="alert" class="mt-4">
+        <p>{historyStore.error}</p>
+        <button class="underline" onclick={() => historyStore.loadPage(requestedPage, pageSize)}
+          >Retry loading history</button
+        >
+      </div>
+    {/if}
     {#if historyStore.entries.length}
       <div class={grid} aria-busy={historyStore.loading}>
         {#each historyStore.entries as anime (anime.animeId)}
           <Card {anime} onDelete={(id) => historyStore.remove(id)} />
         {/each}
       </div>
-      <Pagination {page} {totalPages} onPageChange={(next) => (page = next)} />
+      <Pagination
+        page={historyStore.page}
+        {totalPages}
+        onPageChange={(next) => (requestedPage = next)}
+      />
     {:else if historyStore.loading}
       <p class="mt-4 text-sm text-neutral-500" role="status">Loading history…</p>
-    {:else if historyStore.error}
-      <button class="mt-4 underline" onclick={() => historyStore.loadPage(page, pageSize)}
-        >Retry loading history</button
-      >
-    {:else}
+    {:else if !historyStore.error}
       <p class="mt-3 text-neutral-600 dark:text-neutral-400">
         Search for an anime to start watching. Your progress will appear here.
       </p>

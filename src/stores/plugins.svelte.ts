@@ -1,5 +1,5 @@
 import * as db from "@/lib/db";
-import type { InstalledPluginRecord } from "@/types/plugin";
+import type { InstalledPluginRecord, PluginManifestV1 } from "@/types/plugin";
 import { StorageState } from "./storage-state.svelte";
 
 class PluginsStore extends StorageState {
@@ -24,8 +24,19 @@ class PluginsStore extends StorageState {
     });
   }
 
-  installOrUpdate(record: InstalledPluginRecord) {
-    return this.#write(db.putPlugin($state.snapshot(record)));
+  install(record: InstalledPluginRecord) {
+    return this.#write(db.installPlugin($state.snapshot(record)));
+  }
+
+  updateInstalledPlugin(
+    id: string,
+    expectedUpdatedAt: number,
+    manifest: PluginManifestV1,
+    bundleCode: string,
+  ) {
+    return this.#write(
+      db.updateInstalledPlugin(id, expectedUpdatedAt, $state.snapshot(manifest), bundleCode),
+    );
   }
 
   setEnabled(id: string, enabled: boolean) {

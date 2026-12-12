@@ -6,7 +6,7 @@
   import Image from "@/components/Image.svelte";
   import Player from "@/components/player/Player.svelte";
   import { fetchAnimeDetail, getCachedSummary, statusLabel } from "@/lib/anilist";
-  import { listAnimeProgress, type PlaybackProgress } from "@/lib/db";
+  import { listAnimeProgress, onChange, type PlaybackProgress } from "@/lib/db";
   import { buildEpisodes } from "@/lib/episodes";
   import { normalizeError } from "@/lib/errors";
   import { router } from "@/lib/router.svelte";
@@ -25,14 +25,32 @@
   let failure = $state<string | null>(null);
   let attempt = $state(0);
 
+  let progressFailure = $state("");
+
   onMount(() => {
+    let progressRevision = 0;
     const disconnect = pluginsStore.connect();
-    void listAnimeProgress(id).then((entries) => {
-      for (const entry of entries) {
-        if (entry.completed || entry.positionSec > 0) watchedEpisodes.add(entry.episode);
+    async function refresh() {
+      const revision = ++progressRevision;
+      try {
+        const entries = await listAnimeProgress(id);
+        if (revision !== progressRevision) return;
+        progressFailure = "";
+        watchedEpisodes.clear();
+        for (const entry of entries) {
+          if (entry.completed || entry.positionSec > 0) watchedEpisodes.add(entry.episode);
+        }
+      } catch (error) {
+        if (revision === progressRevision) progressFailure = normalizeError(error).message;
       }
-    });
-    return disconnect;
+    }
+    const unsubscribe = onChange("history", refresh);
+    void refresh();
+    return () => {
+      progressRevision++;
+      unsubscribe();
+      disconnect();
+    };
   });
 
   $effect(() => {
@@ -123,12 +141,13 @@
   </header>
 
   <Player
-    anime={summary ?? anime}
+    {anime}
     episode={selectedEpisode}
     onEpisodeChange={handleSelectEpisode}
     onProgress={handleProgress}
   />
 
+  {#if progressFailure}<p role="alert">{progressFailure}</p>{/if}
   <EpisodeSelector
     {episodes}
     {selectedEpisode}

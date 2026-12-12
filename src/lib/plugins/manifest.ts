@@ -1,4 +1,4 @@
-import type { PlaybackOption, PluginManifestV1 } from "@/types/plugin";
+import type { InstalledPluginRecord, PlaybackOption, PluginManifestV1 } from "@/types/plugin";
 
 const semver =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][a-zA-Z0-9-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][a-zA-Z0-9-]*))*))?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/;
@@ -160,6 +160,24 @@ export async function verifySubresourceIntegrity(
     new TextEncoder().encode(code),
   );
   return integrity === algorithm + "-" + btoa(String.fromCharCode(...new Uint8Array(digest)));
+}
+
+export function pluginSettings(manifest: PluginManifestV1, previous?: InstalledPluginRecord) {
+  const settings: InstalledPluginRecord["settings"] = {};
+  const types = new Map(previous?.manifest.settingsSchema?.map((field) => [field.key, field.type]));
+  for (const field of manifest.settingsSchema ?? []) {
+    const value = previous?.settings[field.key];
+    if (
+      value !== undefined &&
+      types.get(field.key) === field.type &&
+      (field.type !== "select" || field.options?.some((option) => option.value === value))
+    ) {
+      settings[field.key] = value;
+    } else if (field.default !== undefined) {
+      settings[field.key] = field.default;
+    }
+  }
+  return settings;
 }
 
 export function diffPermissions(oldManifest: PluginManifestV1, newManifest: PluginManifestV1) {

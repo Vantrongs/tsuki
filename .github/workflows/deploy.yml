@@ -39,7 +39,7 @@ jobs:
             exit 1
           fi
       - run: bunx playwright install --with-deps chromium
-      - run: bun run test:e2e
+      - run: bunx playwright test
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

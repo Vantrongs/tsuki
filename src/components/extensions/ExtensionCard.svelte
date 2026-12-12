@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from "@/components/Icon.svelte";
+  import { normalizeError } from "@/lib/errors";
   import { pluginsStore } from "@/stores/plugins.svelte";
   import { settingsStore } from "@/stores/settings.svelte";
   import type { InstalledPluginRecord } from "@/types/plugin";
@@ -7,6 +8,18 @@
 
   let { plugin }: { plugin: InstalledPluginRecord } = $props();
   const manifest = $derived(plugin.manifest);
+
+  let toggleError = $state("");
+
+  async function toggle(input: HTMLInputElement) {
+    toggleError = "";
+    try {
+      await pluginsStore.setEnabled(plugin.id, input.checked);
+    } catch (error) {
+      input.checked = plugin.enabled;
+      toggleError = "Could not change this extension. " + normalizeError(error).message;
+    }
+  }
 
   async function remove() {
     if (
@@ -32,11 +45,14 @@
         aria-label={`Enable ${manifest.name}`}
         checked={plugin.enabled}
         disabled={pluginsStore.loading}
-        onchange={(event) => pluginsStore.setEnabled(plugin.id, event.currentTarget.checked)}
+        onchange={(event) => toggle(event.currentTarget)}
       />
       Enabled
     </label>
   </div>
+  {#if toggleError}<p role="alert" class="text-sm text-rose-700 dark:text-rose-300">
+      {toggleError}
+    </p>{/if}
   <div class="flex flex-wrap gap-2">
     {#each manifest.capabilities as capability}
       <span class="rounded-md bg-neutral-100 px-2 py-1 text-xs dark:bg-neutral-800"

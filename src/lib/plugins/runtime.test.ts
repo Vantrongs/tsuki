@@ -1,6 +1,9 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { InstalledPluginRecord, PlaybackOption } from "@/types/plugin";
-import { createPluginBroker, resolveFromPlugin } from "./runtime";
+mock.module("@/stores/settings.svelte", () => ({
+  settingsStore: { settings: { corsProxyUrl: "" } },
+}));
+const { createPluginBroker, resolveFromPlugin } = await import("./runtime");
 
 const url = "https://api.test/path?q=a&b=x";
 const plugin: InstalledPluginRecord = {

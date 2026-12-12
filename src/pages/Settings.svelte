@@ -15,8 +15,18 @@
     { key: "confirmDelete", label: "Confirm History Delete" },
   ] as const;
 
-  let baseUrl = $derived(settings.webtorBaseUrl);
-  let apiKey = $derived(settings.webtorApiKey);
+  type Field = "webtorBaseUrl" | "webtorApiKey" | "corsProxyUrl" | "catalogUrl";
+  const drafts = $state<Partial<Record<Field, { value: string }>>>({});
+  const baseUrl = $derived(drafts.webtorBaseUrl?.value ?? settings.webtorBaseUrl);
+  const apiKey = $derived(drafts.webtorApiKey?.value ?? settings.webtorApiKey);
+
+  async function save(field: Field) {
+    const draft = drafts[field];
+    if (!draft) return;
+    await settingsStore.update({ [field]: draft.value.trim() });
+    if (drafts[field] === draft) delete drafts[field];
+  }
+
   let reveal = $state(false);
   let checking = $state(false);
   let result = $state<{ ok: boolean; message: string } | null>(null);
@@ -98,8 +108,9 @@
         type="url"
         class={`${control} mt-2 w-full`}
         placeholder="https://webtor.example.com"
-        bind:value={baseUrl}
-        onchange={() => settingsStore.update({ webtorBaseUrl: baseUrl.trim() })}
+        value={baseUrl}
+        oninput={(event) => (drafts.webtorBaseUrl = { value: event.currentTarget.value })}
+        onchange={() => save("webtorBaseUrl")}
         aria-describedby="webtor-help"
       />
       <p id="webtor-help" class="mt-1.5 text-sm text-neutral-600 dark:text-neutral-400">
@@ -115,8 +126,9 @@
           class={`${control} flex-1`}
           autocomplete="off"
           spellcheck="false"
-          bind:value={apiKey}
-          onchange={() => settingsStore.update({ webtorApiKey: apiKey.trim() })}
+          value={apiKey}
+          oninput={(event) => (drafts.webtorApiKey = { value: event.currentTarget.value })}
+          onchange={() => save("webtorApiKey")}
           aria-describedby="storage-note"
         />
         <button
@@ -167,9 +179,9 @@
         type="url"
         class={`${control} mt-2 w-full`}
         placeholder="https://proxy.example.com"
-        value={settings.corsProxyUrl}
-        onchange={(event) =>
-          settingsStore.update({ corsProxyUrl: event.currentTarget.value.trim() })}
+        value={drafts.corsProxyUrl?.value ?? settings.corsProxyUrl}
+        oninput={(event) => (drafts.corsProxyUrl = { value: event.currentTarget.value })}
+        onchange={() => save("corsProxyUrl")}
       />
     </label>
     <label class="block">
@@ -178,8 +190,9 @@
         type="url"
         class={`${control} mt-2 w-full`}
         placeholder="https://example.com/catalog.json"
-        value={settings.catalogUrl}
-        onchange={(event) => settingsStore.update({ catalogUrl: event.currentTarget.value.trim() })}
+        value={drafts.catalogUrl?.value ?? settings.catalogUrl}
+        oninput={(event) => (drafts.catalogUrl = { value: event.currentTarget.value })}
+        onchange={() => save("catalogUrl")}
       />
     </label>
   </section>

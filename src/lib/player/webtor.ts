@@ -26,8 +26,8 @@ export class WebtorError extends Error {
 }
 
 function endpoint(baseUrl: string) {
-  const url = URL.parse(baseUrl.trim());
-  if (!url || url.search || url.hash || url.username || url.password) {
+  const url = /[?#]/.test(baseUrl) ? null : URL.parse(baseUrl.trim());
+  if (!url || url.username || url.password) {
     throw new WebtorError("missing-url", "Configure a valid Webtor URL in Settings.");
   }
   if (
@@ -237,8 +237,11 @@ export class WebtorClient {
     const download = object(data) && object(data.exports) ? data.exports.download : data;
     const url = object(download) && mediaUrl(download.url, this.#base);
     if (!url) throw new Error("Webtor could not export " + file.name);
-    const language = file.name.match(/\.([a-z]{2,3})\.vtt$/i)?.[1] ?? "und";
-    return { url, language, label: file.name, format: "vtt" };
+    const format = file.path.split(".").at(-1)?.toLowerCase();
+    if (format !== "vtt" && format !== "srt" && format !== "ass")
+      throw new Error("Unsupported subtitle format for " + file.name);
+    const language = file.path.match(/\.([a-z]{2,3})\.[^.]+$/i)?.[1] ?? "und";
+    return { url, language, label: file.name, format };
   }
 }
 

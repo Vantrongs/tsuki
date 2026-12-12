@@ -1,5 +1,10 @@
 import type { InstalledPluginRecord, PluginManifestV1 } from "@/types/plugin";
-import { parsePluginUrl, validateManifestV1, verifySubresourceIntegrity } from "./manifest";
+import {
+  parsePluginUrl,
+  pluginSettings,
+  validateManifestV1,
+  verifySubresourceIntegrity,
+} from "./manifest";
 
 async function download(url: string, signal: AbortSignal) {
   signal.throwIfAborted();
@@ -61,25 +66,18 @@ export async function loadPluginCode(
   return code;
 }
 
-export async function downloadAndVerifyPlugin(
-  manifest: PluginManifestV1,
-  signal: AbortSignal,
-): Promise<InstalledPluginRecord> {
+export async function downloadAndVerifyPlugin(manifest: PluginManifestV1, signal: AbortSignal) {
   const result = validateManifestV1(manifest);
   if (!result.ok) throw new Error(result.error);
   const bundleCode = await loadPluginCode(manifest, signal);
-  const settings: InstalledPluginRecord["settings"] = {};
-  for (const field of manifest.settingsSchema ?? []) {
-    if (field.default !== undefined) settings[field.key] = field.default;
-  }
   const now = Date.now();
   return {
     id: manifest.id,
     manifest,
     enabled: true,
-    settings,
+    settings: pluginSettings(manifest),
     bundleCode,
     installedAt: now,
     updatedAt: now,
-  };
+  } satisfies InstalledPluginRecord;
 }

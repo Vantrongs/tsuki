@@ -39,22 +39,17 @@
     error = "";
     try {
       const record = await downloadAndVerifyPlugin(source, controller.signal);
-      if (installed !== previous || source !== manifest) {
-        throw new Error("The extension changed during download. Review it and retry.");
-      }
+      if (source !== manifest) throw new Error("The catalog changed. Review it and retry.");
       if (previous) {
-        record.installedAt = previous.installedAt;
-        record.enabled = previous.enabled;
-        for (const field of source.settingsSchema ?? []) {
-          const old = previous.manifest.settingsSchema?.find((item) => item.key === field.key);
-          const value = previous.settings[field.key];
-          if (old?.type !== field.type || value === undefined) continue;
-          if (field.type === "select" && !field.options?.some((item) => item.value === value))
-            continue;
-          record.settings[field.key] = value;
-        }
+        await pluginsStore.updateInstalledPlugin(
+          previous.id,
+          previous.updatedAt,
+          source,
+          record.bundleCode,
+        );
+      } else {
+        await pluginsStore.install(record);
       }
-      await pluginsStore.installOrUpdate(record);
     } catch (reason) {
       if (!controller.signal.aborted) error = normalizeError(reason).message;
     } finally {
