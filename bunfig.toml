@@ -1,0 +1,7 @@
+[run]
+bun = true
+
+[fmt]
+printWidth = 100
+sortPackageJson = true
+ignorePatterns = ["docs/"]

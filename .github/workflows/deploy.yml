@@ -1,72 +1,48 @@
-# Simple workflow for deploying static content to GitHub Pages
-name: Deploy static content to Pages
+name: Test and deploy to Pages
 
 on:
-  # Runs on pushes targeting the default branch
   push:
-    branches: ['main']
-
-  # Allows you to run this workflow manually from the Actions tab
+    branches: [main]
   workflow_dispatch:
 
-# Sets the GITHUB_TOKEN permissions to allow deployment to GitHub Pages
 permissions:
   contents: read
   pages: write
   id-token: write
 
-# Allow one concurrent deployment
 concurrency:
-  group: 'pages'
+  group: pages
   cancel-in-progress: true
 
 jobs:
-  # Single deploy job since we're just deploying
   deploy:
+    runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
     steps:
-      - name: Check out a repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
         with:
-          node-version: lts/*
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
-        with:
-          bun-version: latest
-
-      - name: Install dependencies (--frozen-lockfile)
-        run: bun install --frozen-lockfile
-
-      - name: Add commit hash to Environmental Variables
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run fmt:check
+      - run: bun run lint
+      - run: bun run check
+      - run: bun run test:unit
+      - run: bun run build
+      - name: Reject legacy and polyfill assets
         run: |
-          echo "GIT_COMMIT_HASH=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
-
-      - name: Specify commit hash in env-variables.json
-        uses: restackio/update-json-file-action@6f50afee9a03a456a30cd574123db793319f7544
+          files=$(find dist -type f \( -iname '*legacy*' -o -iname '*polyfills*' \))
+          if [[ -n "$files" ]]; then
+            echo "$files"
+            exit 1
+          fi
+      - run: bunx playwright install --with-deps chromium
+      - run: bun run test:e2e
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
         with:
-          # Application will import git commit hash from this file
-          file: "./src/constants/env-variables.json"
-          fields: '{"GIT_COMMIT_HASH": "${{ env.GIT_COMMIT_HASH }}"}'
-
-      - name: Build
-        run: bun run build
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          # Upload dist folder
-          path: './dist'
-
-      - name: Deploy to GitHub Pages
-        id: deployment
+          path: ./dist
+      - id: deployment
         uses: actions/deploy-pages@v4

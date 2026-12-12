@@ -1,47 +1,83 @@
 <script lang="ts">
-  import { getErrorFromEvent } from "@/lib/helpers/get-error-from-event";
-  import ExtensionsLoader from "@/components/extensions/ExtensionsLoader.svelte";
-  import ProgressBar from "@/components/layout/ProgressBar.svelte";
   import type { Snippet } from "svelte";
-  import ConsoleError from "@/components/misc/ConsoleError.svelte";
+  import Icon from "@/components/Icon.svelte";
+  import { normalizeError, type NormalizedError } from "@/lib/errors";
+  import { router } from "@/lib/router.svelte";
+  import { settingsStore } from "@/stores/settings.svelte";
 
-  let {
-    children,
-  }: {
-    "children": Snippet;
-  } = $props();
+  let { children }: { children: Snippet } = $props();
+  let toast = $state.raw<NormalizedError | null>(null);
+  const links = [
+    { kind: "home", href: "#/", label: "Home" },
+    { kind: "extensions", href: "#/extensions", label: "Extensions" },
+    { kind: "settings", href: "#/settings", label: "Settings" },
+  ];
+
+  function report(event: Event) {
+    toast = normalizeError(event);
+  }
 </script>
 
-<ProgressBar />
-<!-- handle app-breaking global errors -->
-<svelte:boundary>
-  {@render children()}
+<svelte:window onerror={report} onunhandledrejection={report} />
 
-  {#snippet failed(error)}
-    <div class="h-screen w-full flex flex-col items-center justify-center bg-white max-h-svh dark:bg-black">
-      <p class="select-none text-4xl text-black font-600 dark:text-white">
-        tsuki
-      </p>
-      <div class="overflow-y-auto px-4 pt-4 text-center">
-        <p class="opacity-80">Something went wrong.</p>
-        <p class="mb-4">Error:</p>
-        <ConsoleError currentError={getErrorFromEvent(error)} />
-      </div>
-    </div>
-  {/snippet}
-</svelte:boundary>
-<!-- handle app-breaking extension system errors -->
-<svelte:boundary>
-  <ExtensionsLoader />
+<header
+  class="sticky top-0 z-10 border-b border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-950"
+>
+  <nav
+    aria-label="Main"
+    class="mx-auto flex max-w-6xl items-center gap-1 px-2 py-3 text-sm sm:gap-3 sm:px-6"
+  >
+    <a
+      href="#/"
+      aria-label="tsuki"
+      class="mr-auto flex items-center gap-2 rounded-lg px-1 text-xl font-bold tracking-tight"
+    >
+      <img src="./mingcute_moon_stars_fill.svg" alt="" width="28" height="28" />
+      <span class="hidden sm:inline">tsuki</span>
+    </a>
+    {#each links as link}
+      <a
+        href={link.href}
+        aria-current={router.route.kind === link.kind ? "page" : undefined}
+        class="rounded-lg px-2 py-2 transition-colors hover:bg-neutral-100 aria-[current=page]:bg-rose-50 aria-[current=page]:text-rose-700 sm:px-3 dark:hover:bg-neutral-800 dark:aria-[current=page]:bg-rose-950 dark:aria-[current=page]:text-rose-300"
+      >
+        {link.label}
+      </a>
+    {/each}
+    <button
+      aria-label={settingsStore.dark ? "Switch to light theme" : "Switch to dark theme"}
+      class="rounded-full p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+      onclick={() => settingsStore.update({ theme: settingsStore.dark ? "light" : "dark" })}
+    >
+      <Icon name={settingsStore.dark ? "sun" : "moon"} />
+    </button>
+  </nav>
+</header>
 
-  {#snippet failed(error)}
-    <div class="fixed bottom-2 right-2 z-50 max-w-[calc(100%-16px)] border border-black rounded-md bg-white px-2 py-1 text-black">
-      <p class="font-semibold">
-        Could not load extensions:
-      </p>
-      <p class="text-sm opacity-80">
-        {getErrorFromEvent(error).message}
-      </p>
+<main class="mx-auto max-w-6xl px-4 py-10 sm:px-6">
+  <svelte:boundary>
+    {@render children()}
+    {#snippet failed(error, reset)}
+      <section role="alert" class="space-y-4">
+        <h1>Unable to display this page</h1>
+        <p>{normalizeError(error).message}</p>
+        <button class="mr-3 underline" onclick={reset}>Try again</button>
+        <button class="underline" onclick={() => location.reload()}>Reload</button>
+      </section>
+    {/snippet}
+  </svelte:boundary>
+</main>
+
+{#if toast}
+  <aside
+    role="alert"
+    class="fixed right-4 bottom-4 left-4 z-20 flex items-start gap-3 rounded-xl border border-rose-300 bg-white p-4 shadow-lg sm:left-auto sm:max-w-sm dark:bg-neutral-900"
+  >
+    <Icon name="circle-alert" class="shrink-0 text-rose-500" />
+    <div class="min-w-0 wrap-anywhere">
+      <p>{toast.message}</p>
+      {#if toast.source}<p class="text-sm opacity-75">{toast.source}</p>{/if}
     </div>
-  {/snippet}
-</svelte:boundary>
+    <button aria-label="Dismiss error" onclick={() => (toast = null)}><Icon name="x" /></button>
+  </aside>
+{/if}

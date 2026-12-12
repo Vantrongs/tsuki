@@ -1,0 +1,26 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+@layer base {
+  :focus-visible {
+    outline: 3px solid #e63960;
+    outline-offset: 3px;
+  }
+
+  button:enabled {
+    cursor: pointer;
+  }
+
+  h1 {
+    @apply text-3xl font-semibold tracking-tight;
+  }
+}
+
+[data-transitions-disabled] * {
+  transition: none !important;
+  animation: none !important;
+}

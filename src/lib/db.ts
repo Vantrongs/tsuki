@@ -1,0 +1,187 @@
+import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import type { AnimeSummary } from "@/types/anime";
+import type { InstalledPluginRecord } from "@/types/plugin";
+import type { ContinueWatchingEntry, EpisodeProgress, Settings } from "@/types/storage";
+
+interface TsukiDB extends DBSchema {
+  settings: { key: "app"; value: { key: "app"; value: Settings } };
+  continueWatching: {
+    key: number;
+    value: ContinueWatchingEntry;
+    indexes: { "by-updated": number };
+  };
+  episodeProgress: {
+    key: [number, number];
+    value: EpisodeProgress;
+    indexes: { "by-anime": number };
+  };
+  plugins: { key: string; value: InstalledPluginRecord };
+}
+
+let connection: Promise<IDBPDatabase<TsukiDB>> | undefined;
+
+function database() {
+  return (connection ??= openDB<TsukiDB>("tsuki-v2", 1, {
+    upgrade(db) {
+      db.createObjectStore("settings", { keyPath: "key" });
+      db.createObjectStore("continueWatching", { keyPath: "animeId" }).createIndex(
+        "by-updated",
+        "updatedAt",
+      );
+      db.createObjectStore("episodeProgress", { keyPath: ["animeId", "episode"] }).createIndex(
+        "by-anime",
+        "animeId",
+      );
+      db.createObjectStore("plugins", { keyPath: "id" });
+    },
+    blocking(_current, _next, event) {
+      (event.target as IDBDatabase).close();
+      connection = undefined;
+    },
+    terminated() {
+      connection = undefined;
+    },
+  }).catch((error) => {
+    connection = undefined;
+    throw error;
+  }));
+}
+
+type Topic = "settings" | "history" | "plugins";
+const channel =
+  typeof window !== "undefined" && typeof BroadcastChannel !== "undefined"
+    ? new BroadcastChannel("tsuki-v2-sync")
+    : undefined;
+
+export function onChange(topic: Topic, refresh: () => void) {
+  function receive(event: MessageEvent) {
+    if (event.data === topic) refresh();
+  }
+  channel?.addEventListener("message", receive);
+  return () => channel?.removeEventListener("message", receive);
+}
+
+function notify(topic: Topic) {
+  channel?.postMessage(topic);
+}
+
+export async function readSettings() {
+  return (await (await database()).get("settings", "app"))?.value;
+}
+
+export async function saveSettings(defaults: Settings, patch?: Partial<Settings>) {
+  const tx = (await database()).transaction("settings", "readwrite");
+  const current = patch ? (await tx.store.get("app"))?.value : undefined;
+  const value = { ...(current ?? defaults), ...patch };
+  await Promise.all([tx.store.put({ key: "app", value }), tx.done]);
+  notify("settings");
+  return value;
+}
+
+export type PlaybackProgress = Omit<EpisodeProgress, "animeId" | "updatedAt">;
+
+function requirePositiveInteger(value: number, field: string) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new RangeError(`${field} must be a positive integer`);
+  }
+}
+
+export async function recordPlaybackProgress(anime: AnimeSummary, progress: PlaybackProgress) {
+  requirePositiveInteger(anime.id, "Anime ID");
+  requirePositiveInteger(progress.episode, "Episode");
+  const { positionSec, durationSec, episode } = progress;
+  if (
+    !Number.isFinite(positionSec) ||
+    positionSec < 0 ||
+    (durationSec !== null && (!Number.isFinite(durationSec) || durationSec < 0))
+  ) {
+    throw new RangeError("Playback times must be finite and non-negative");
+  }
+
+  const updatedAt = Date.now();
+  const entry: ContinueWatchingEntry = {
+    animeId: anime.id,
+    idMal: anime.idMal,
+    title: anime.title,
+    coverImage: anime.coverImage,
+    status: anime.status,
+    averageScore: anime.averageScore,
+    episodes: anime.episodes,
+    currentEpisode: episode,
+    positionSec,
+    durationSec,
+    updatedAt,
+  };
+  const record: EpisodeProgress = { ...progress, animeId: anime.id, updatedAt };
+  const tx = (await database()).transaction(["episodeProgress", "continueWatching"], "readwrite");
+  const writes: Promise<unknown>[] = [tx.done];
+  try {
+    writes.push(tx.objectStore("episodeProgress").put(record));
+    writes.push(tx.objectStore("continueWatching").put(entry));
+  } catch (error) {
+    // A synchronous clone failure does not abort already queued requests.
+    tx.abort();
+    await Promise.allSettled(writes);
+    throw error;
+  }
+  await Promise.all(writes);
+  notify("history");
+}
+
+export async function getEpisodeProgress(animeId: number, episode: number) {
+  return (await database()).get("episodeProgress", [animeId, episode]);
+}
+
+export async function listAnimeProgress(animeId: number) {
+  return (await database()).getAllFromIndex("episodeProgress", "by-anime", animeId);
+}
+
+export async function getContinueWatchingPage(page: number, pageSize: number) {
+  requirePositiveInteger(page, "Page");
+  requirePositiveInteger(pageSize, "Page size");
+  const tx = (await database()).transaction("continueWatching");
+  const totalCount = await tx.store.count();
+  const offset = (page - 1) * pageSize;
+  const entries: ContinueWatchingEntry[] = [];
+  if (offset < totalCount) {
+    let cursor = await tx.store.index("by-updated").openCursor(null, "prev");
+    if (cursor && offset) cursor = await cursor.advance(offset);
+    while (cursor) {
+      entries.push(cursor.value);
+      if (entries.length === pageSize) break;
+      cursor = await cursor.continue();
+    }
+  }
+  await tx.done;
+  return { entries, totalCount };
+}
+
+export async function removeContinueWatching(animeId: number) {
+  await (await database()).delete("continueWatching", animeId);
+  notify("history");
+}
+
+export async function listPlugins() {
+  return (await database()).getAll("plugins");
+}
+
+export async function putPlugin(record: InstalledPluginRecord) {
+  await (await database()).put("plugins", record);
+  notify("plugins");
+}
+
+export async function updatePlugin(
+  id: string,
+  patch: Partial<Pick<InstalledPluginRecord, "enabled" | "settings">>,
+) {
+  const tx = (await database()).transaction("plugins", "readwrite");
+  const record = await tx.store.get(id);
+  if (!record) throw new Error(`Plugin ${id} is not installed`);
+  await Promise.all([tx.store.put({ ...record, ...patch, updatedAt: Date.now() }), tx.done]);
+  notify("plugins");
+}
+
+export async function deletePlugin(id: string) {
+  await (await database()).delete("plugins", id);
+  notify("plugins");
+}

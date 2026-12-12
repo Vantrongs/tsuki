@@ -1,48 +1,34 @@
 <script lang="ts">
-  import { QueryClient, QueryClientProvider } from "@tanstack/svelte-query";
-  import { RouterConfiguration } from "@/constants/routes";
-  import { Router } from "@/lib/routing";
-  import { initializeConfig } from "@/lib/config/initialize-config";
-  import Layout from "@/Layout.svelte";
-  import { getCurrentSettingsState } from "@/states/settings/settings.svelte";
-  import { initializeExtensions } from "@/lib/extensions/initialize-extensions";
-  import { initializeWindow } from "@/lib/helpers/initialize-window";
+  import { onMount } from "svelte";
+  import Layout from "./Layout.svelte";
+  import { router } from "@/lib/router.svelte";
+  import { settingsStore } from "@/stores/settings.svelte";
+  import Home from "@/pages/Home.svelte";
+  import Anime from "@/pages/Anime.svelte";
+  import Extensions from "@/pages/Extensions.svelte";
+  import Settings from "@/pages/Settings.svelte";
+  import NotFound from "@/pages/NotFound.svelte";
 
-  initializeConfig();
-  initializeExtensions();
-
-  const toEnableTransitions = $derived(
-    getCurrentSettingsState().current.transitions,
-  );
-
-  // to communicate with extensions
-  initializeWindow({
-    // we don't care about state reactivity
-    "toEnableTransitions": getCurrentSettingsState().current.transitions,
-  });
-
-  $effect(() => {
-    if (toEnableTransitions) {
-      document.body.removeAttribute("data-transitions-disabled");
-
-      return;
-    }
-
-    document.body.setAttribute("data-transitions-disabled", "");
-  });
-
-  const queryClient = new QueryClient({
-    "defaultOptions": {
-      "queries": {
-        // set queries cache time to Infinity (until the page reload tho)
-        "staleTime": Infinity,
-      },
-    },
-  });
+  const route = $derived(router.route);
+  onMount(() => settingsStore.connect());
 </script>
 
-<QueryClientProvider client={queryClient}>
-  <Layout>
-    <Router routerConfiguration={RouterConfiguration} />
-  </Layout>
-</QueryClientProvider>
+<svelte:head>
+  <title>tsuki · {route.kind === "not-found" ? "not found" : route.kind}</title>
+</svelte:head>
+
+<Layout>
+  {#if route.kind === "home"}
+    <Home />
+  {:else if route.kind === "anime"}
+    {#key route.id}
+      <Anime id={route.id} episode={route.episode} />
+    {/key}
+  {:else if route.kind === "extensions"}
+    <Extensions />
+  {:else if route.kind === "settings"}
+    <Settings />
+  {:else}
+    <NotFound path={route.path} />
+  {/if}
+</Layout>
