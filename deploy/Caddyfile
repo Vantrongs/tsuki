@@ -1,0 +1,62 @@
+{$TSUKI_HOST:localhost} {
+	root * /srv
+
+	@webtor path /api/v1/* /hls/*
+	handle @webtor {
+		header {
+			Access-Control-Allow-Origin "{$PAGES_ORIGIN:https://notwindstone.github.io}"
+			Access-Control-Allow-Methods "GET, HEAD, POST, OPTIONS"
+			Access-Control-Allow-Headers "Authorization, Content-Type"
+		}
+		@preflight method OPTIONS
+		respond @preflight 204
+		reverse_proxy webtor:8080 {
+			header_down -Access-Control-Allow-Origin
+			header_down -Access-Control-Allow-Methods
+			header_down -Access-Control-Allow-Headers
+		}
+	}
+
+	@rss {
+		method GET
+		path /nyaa
+		query page=rss
+	}
+	handle @rss {
+		rewrite * /
+		reverse_proxy https://nyaa.si {
+			header_up Host nyaa.si
+			header_up -Cookie
+			header_up -Authorization
+			header_down -Set-Cookie
+			header_down Content-Type "text/plain; charset=utf-8"
+			header_down X-Content-Type-Options nosniff
+		}
+	}
+
+	# Optional Prowlarr search endpoint for indexer 1.
+	# handle /torznab {
+	# 	rewrite * /1/api
+	# 	reverse_proxy prowlarr:9696
+	# }
+
+	handle_path /plugins/* {
+		root * /plugins
+		file_server
+	}
+
+	handle /webtor {
+		rewrite * /
+		reverse_proxy webtor:8080
+	}
+
+	@tsuki file {path} {path}/index.html
+	handle @tsuki {
+		file_server
+	}
+
+	# Webtor owns its profile, login, signed media and other generated paths.
+	handle {
+		reverse_proxy webtor:8080
+	}
+}

@@ -1,0 +1,45 @@
+services:
+  webtor:
+    image: ghcr.io/webtor-io/self-hosted:latest
+    restart: unless-stopped
+    environment:
+      DOMAIN: https://${TSUKI_HOST:-localhost}
+      ADMIN_PASSWORD: ${WEBTOR_ADMIN_PASSWORD:?Set a Webtor administrator password}
+    volumes:
+      - downloads:/data
+      - database:/pgdata
+      - storage:/storage
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [webtor]
+    environment:
+      TSUKI_HOST: ${TSUKI_HOST:-localhost}
+      PAGES_ORIGIN: ${PAGES_ORIGIN:-https://notwindstone.github.io}
+    ports:
+      - "${BIND_IP:-127.0.0.1}:80:80"
+      - "${BIND_IP:-127.0.0.1}:443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../dist:/srv:ro
+      - ../plugins:/plugins:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  # Optional Torznab indexer. Configure it locally before enabling its API in Caddy.
+  # prowlarr:
+  #   image: lscr.io/linuxserver/prowlarr:latest
+  #   restart: unless-stopped
+  #   ports:
+  #     - "127.0.0.1:9696:9696"
+  #   volumes:
+  #     - prowlarr-config:/config
+
+volumes:
+  downloads:
+  database:
+  storage:
+  caddy-data:
+  caddy-config:
+  # prowlarr-config:

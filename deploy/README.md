@@ -1,0 +1,33 @@
+# Tsuki + Webtor
+
+## English
+
+1. Build Tsuki with Bun from the repository root. Start the optional stack from that same directory.
+
+   ```sh
+   bun install --frozen-lockfile
+   bun run build
+   read -rs WEBTOR_ADMIN_PASSWORD
+   export WEBTOR_ADMIN_PASSWORD
+   docker compose -f deploy/docker-compose.yml up -d
+   docker compose -f deploy/docker-compose.yml cp caddy:/data/caddy/pki/authorities/local/root.crt ./tsuki-local.crt
+   ```
+
+2. Trust the public certificate from your own Caddy instance in your browser. Open [Webtor](https://localhost/webtor), sign in and create an API key in Profile. In [Tsuki Settings](https://localhost/#/settings), enter `https://localhost` as the Webtor URL, the API key and `https://localhost/plugins/catalog.json` as the catalog. Leave the CORS proxy blank.
+3. Install a source in Extensions. The example entries contain browser-ready ES modules. Nyaa uses `/nyaa?page=rss&c=1_2`. Caddy fetches RSS from the fixed upstream on the server. Direct browser requests to nyaa.si still depend on its CORS policy. Kodik requires a separate token.
+4. Optional Torznab setup — uncomment Prowlarr and its volume in Compose and the search route in Caddy. Configure the indexer at `http://localhost:9696`, replace `1` in the route with its ID, then set the extension endpoint to `https://localhost/torznab` and save its API key. Keep the global proxy blank so it never receives the key.
+
+The page, API and HLS share one HTTPS origin. The browser never frames an HTTP player or contacts a separate LAN host for these requests. A GitHub Pages client remains cross-origin. Set `PAGES_ORIGIN` to its exact HTTPS origin without a path. CORS preflights cannot override browser local network permissions.
+
+By default only loopback is published. For a different host, set `TSUKI_HOST` to its DNS name, adjust `BIND_IP`, arrange TLS and access control, and replace `https://localhost` in the example catalog before starting. Keep the service private. To stop it while retaining data, run `docker compose -f deploy/docker-compose.yml down`.
+
+## Русский
+
+1. Выполните команды выше из корня проекта. Введите пароль администратора Webtor после команды `read`. Добавьте в доверенные сертификаты браузера только корневой сертификат своего Caddy.
+2. Откройте [Webtor](https://localhost/webtor), войдите и создайте ключ API в профиле. В [настройках Tsuki](https://localhost/#/settings) укажите адрес Webtor `https://localhost`, ключ и каталог `https://localhost/plugins/catalog.json`. Поле CORS-прокси оставьте пустым.
+3. Установите расширение. Caddy получает RSS с nyaa.si через маршрут `/nyaa?page=rss&c=1_2`. При прямом запросе к nyaa.si всё ещё действует CORS. Для Kodik нужен отдельный токен.
+4. Для Torznab раскомментируйте сервис и том Prowlarr в Compose и маршрут в Caddy. Настройте индексатор на `http://localhost:9696`, замените `1` в маршруте на его ID. В расширении сохраните адрес `https://localhost/torznab` и ключ API. Не передавайте ключ стороннему прокси.
+
+Страница, API и HLS используют один HTTPS-адрес. Браузеру не нужны HTTP-фрейм и запросы к другому узлу локальной сети. Для GitHub Pages задайте `PAGES_ORIGIN` без пути. Браузер всё равно может запросить доступ к локальной сети. По умолчанию порты доступны только на этом компьютере.
+
+[Webtor configuration and API keys](https://github.com/webtor-io/self-hosted#api-access) · [Caddy local HTTPS](https://caddyserver.com/docs/automatic-https#local-https)

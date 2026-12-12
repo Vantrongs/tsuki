@@ -1,0 +1,184 @@
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import type { PluginManifestV1 } from "@/types/plugin";
+import { isHostPermitted, validatePlaybackOptions } from "./manifest";
+import { downloadAndVerifyPlugin, fetchCatalog, fetchManifest } from "./catalog";
+
+const manifest: PluginManifestV1 = {
+  schemaVersion: 1,
+  id: "provider",
+  name: "Provider",
+  version: "2.0.0",
+  authors: [],
+  languages: [],
+  entry: "https://plugins.test/bundle.js",
+  permissions: { hosts: [] },
+  capabilities: ["source:stream"],
+  settingsSchema: [
+    { type: "boolean", key: "show", label: "Show", default: false },
+    { type: "text", key: "lang", label: "Language", default: "en" },
+    { type: "secret", key: "key", label: "Key" },
+  ],
+};
+const url = "https://plugins.test/list.json";
+const { signal } = new AbortController();
+afterEach(() => mock.restore());
+
+test("preserves order and reports invalid and duplicate catalog entries", async () => {
+  const second = { ...manifest, id: "other" };
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({
+      plugins: [null, manifest, { ...manifest, entry: "" }, second, manifest],
+    }),
+  );
+  const result = await fetchCatalog(url, signal);
+  expect(fetcher).toHaveBeenCalledWith(
+    url,
+    expect.objectContaining({ signal, credentials: "omit" }),
+  );
+  expect(result.manifests).toEqual([manifest, second]);
+  expect(result.warnings).toEqual([
+    "Entry 1 — Invalid manifest schemaVersion",
+    "Entry 3 — Invalid manifest entry URL",
+    "Entry 5 — duplicate ID provider",
+  ]);
+});
+
+test("rejects malformed catalog JSON and raw JS imports", async () => {
+  spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ plugins: {} }))
+    .mockResolvedValueOnce(new Response("export function resolve() {}"))
+    .mockResolvedValueOnce(Response.json({ ...manifest, schemaVersion: 2 }))
+    .mockResolvedValueOnce(Response.json(manifest));
+  await expect(fetchCatalog(url, signal)).rejects.toThrow("array");
+  await expect(fetchManifest(url, signal)).rejects.toThrow();
+  await expect(fetchManifest(url, signal)).rejects.toThrow("schemaVersion");
+  expect(await fetchManifest(url, signal)).toEqual(manifest);
+});
+
+test("verifies the bundle before initializing defaults and timestamps", async () => {
+  const code = "export function resolve() { return [] }";
+  const integrity = "sha256-" + new Bun.CryptoHasher("sha256").update(code).digest("base64");
+  spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(code))
+    .mockResolvedValueOnce(new Response(code + "x"))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  const record = await downloadAndVerifyPlugin({ ...manifest, integrity }, signal);
+  expect(record.settings).toEqual({ show: false, lang: "en" });
+  expect(record.installedAt).toBe(record.updatedAt);
+  expect(record.bundleCode).toBe(code);
+  expect(record.enabled).toBe(true);
+  await expect(downloadAndVerifyPlugin({ ...manifest, integrity }, signal)).rejects.toThrow(
+    "integrity",
+  );
+  await expect(downloadAndVerifyPlugin(manifest, signal)).rejects.toThrow("404");
+});
+
+test("checks SRI against the original UTF-8 bytes including a BOM", async () => {
+  const code = "\ufeffexport {}";
+  const integrity = "sha256-" + new Bun.CryptoHasher("sha256").update(code).digest("base64");
+  spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(code))
+    .mockResolvedValueOnce(new Response(new Uint8Array([0xff])));
+  expect((await downloadAndVerifyPlugin({ ...manifest, integrity }, signal)).bundleCode).toBe(code);
+  await expect(downloadAndVerifyPlugin(manifest, signal)).rejects.toThrow();
+});
+
+test("aborts or rejects unsafe inputs before download", async () => {
+  const fetcher = spyOn(globalThis, "fetch");
+  await expect(fetchCatalog(url, AbortSignal.abort())).rejects.toThrow();
+  await expect(fetchManifest("javascript:x", signal)).rejects.toThrow();
+  await expect(
+    downloadAndVerifyPlugin({ ...manifest, entry: "file:///test" }, signal),
+  ).rejects.toThrow();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+const examples = new URL("../../../plugins/", import.meta.url);
+
+async function reference(id: string) {
+  const json = await Bun.file(new URL("catalog.json", examples)).json();
+  spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(json));
+  const { manifests, warnings } = await fetchCatalog(url, signal);
+  expect(warnings).toEqual([]);
+  const entry = manifests.find((entry) => entry.id === id)!;
+  const code = await Bun.file(new URL(id + "/index.ts", examples)).text();
+  const moduleUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+  try {
+    const { resolve } = await import(moduleUrl);
+    return async (settings: Record<string, string>, response: Response, episode = 3) => {
+      const catalog = { titles: ["A & B"], anilistId: 1, malId: 42 };
+      let target = "";
+      const options = await resolve(
+        { catalog, episode },
+        {
+          settings,
+          fetch: async (url: string) => {
+            expect(isHostPermitted(url, entry.permissions.hosts)).toBe(true);
+            target = url;
+            return response;
+          },
+        },
+      );
+      return {
+        options: validatePlaybackOptions(options, entry.permissions.embedOrigins ?? []),
+        url: new URL(target),
+      };
+    };
+  } finally {
+    URL.revokeObjectURL(moduleUrl);
+  }
+}
+
+test("reference RSS resolver turns Nyaa hashes into magnets and parses Torznab attributes", async () => {
+  const resolve = await reference("nyaa-torznab");
+  const hash = "a".repeat(40);
+  const nyaa = await resolve(
+    {},
+    new Response(`<rss><channel><item>
+    <title><![CDATA[A & B 03 [1080p]]]></title>
+    <link>https://nyaa.si/download/123.torrent</link>
+    <nyaa:infoHash>${hash}</nyaa:infoHash><nyaa:seeders>42</nyaa:seeders>
+  </item></channel></rss>`),
+  );
+  expect(nyaa.url.searchParams.get("q")).toBe("A & B 03");
+  expect(nyaa.options[0]).toMatchObject({
+    quality: "1080p",
+    seeders: 42,
+    label: "A & B 03 [1080p]",
+    source: { kind: "magnet", uri: "magnet:?xt=urn:btih:" + hash },
+  });
+  const result = await resolve(
+    { endpoint: "https://localhost/torznab", apiKey: "a&b" },
+    new Response(`<rss><channel>
+      <item><title>A &amp; B 720p</title><torznab:attr name="seeders" value="0" />
+      <torznab:attr value="magnet:?xt=urn:btih:${hash}&amp;dn=Test" name="magneturl" /></item>
+      <item><title>Other</title><enclosure url="https://files.test/1.torrent" /></item>
+    </channel></rss>`),
+  );
+  expect(result.url.searchParams.get("apikey")).toBe("a&b");
+  expect(result.options[0]).toMatchObject({
+    seeders: 0,
+    label: "A & B 720p",
+    source: { uri: "magnet:?xt=urn:btih:" + hash + "&dn=Test" },
+  });
+  expect(result.options[1].source.kind).toBe("torrent");
+});
+
+test("reference Kodik resolver requires a token and selects the episode once per dub", async () => {
+  const resolve = await reference("kodik");
+  await expect(resolve({}, new Response())).rejects.toThrow("token");
+  const dub = {
+    translation: { title: "Test", id: 8 },
+    seasons: { 1: { episodes: { 3: "//kodik.info/episode/3" } } },
+  };
+  const result = await resolve({ token: "a&b" }, Response.json({ results: [dub, dub] }));
+  expect(result.url.searchParams.get("token")).toBe("a&b");
+  expect(result.url.searchParams.get("shikimori_id")).toBe("42");
+  expect(result.url.searchParams.get("with_episodes")).toBe("true");
+  expect(result.options).toHaveLength(1);
+  expect(result.options[0].source).toEqual({
+    kind: "embed",
+    bridge: "kodik",
+    url: "https://kodik.info/episode/3",
+  });
+});

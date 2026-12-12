@@ -1,0 +1,43 @@
+[
+  {
+    "schemaVersion": 1,
+    "id": "nyaa-torznab",
+    "name": "Nyaa / Torznab",
+    "version": "1.0.0",
+    "description": "Search Nyaa RSS or a Torznab indexer for torrents.",
+    "authors": ["tsuki"],
+    "languages": ["en", "ja"],
+    "capabilities": ["source:torrent"],
+    "entry": "https://localhost/plugins/nyaa-torznab/index.ts",
+    "permissions": {
+      "hosts": ["https://nyaa.si", "https://localhost", "http://localhost:9696"],
+      "needsProxy": true
+    },
+    "settingsSchema": [
+      {
+        "key": "endpoint",
+        "type": "url",
+        "label": "RSS or Torznab endpoint",
+        "placeholder": "https://nyaa.si/?page=rss&c=1_2",
+        "default": "https://localhost/nyaa?page=rss&c=1_2"
+      },
+      { "key": "apiKey", "type": "secret", "label": "Torznab API key (optional)" }
+    ]
+  },
+  {
+    "schemaVersion": 1,
+    "id": "kodik",
+    "name": "Kodik",
+    "version": "1.0.0",
+    "description": "Find Russian dubs and subtitles by MyAnimeList ID.",
+    "authors": ["tsuki"],
+    "languages": ["ru"],
+    "capabilities": ["source:embed"],
+    "entry": "https://localhost/plugins/kodik/index.ts",
+    "permissions": {
+      "hosts": ["https://kodikapi.com"],
+      "embedOrigins": ["https://kodik.info", "https://kodik.cc", "https://kodikplayer.com"]
+    },
+    "settingsSchema": [{ "key": "token", "type": "secret", "label": "Kodik API token" }]
+  }
+]
