@@ -110,6 +110,28 @@ test.each(["vtt", "srt", "ass"])("exports an external %s file", async (format) =
   });
 });
 
+test("labels repeated subtitle names with their immediate language directory", async () => {
+  const client = new WebtorClient(config);
+  mockFetch()
+    .mockResolvedValueOnce(
+      Response.json([
+        { id: 1, path: "English/03.srt" },
+        { id: 2, path: "French/03.srt" },
+        { id: 3, path: "Season 1\\Spanish\\03.srt" },
+      ]),
+    )
+    .mockResolvedValueOnce(Response.json({ url: "/tracks/1" }))
+    .mockResolvedValueOnce(Response.json({ url: "/tracks/2" }))
+    .mockResolvedValueOnce(Response.json({ url: "/tracks/3" }));
+  const files = await client.listResourceFiles("r", signal);
+  const tracks = await Promise.all(files.map((file) => client.exportSubtitle("r", file, signal)));
+  expect(tracks.map((track) => track.label)).toEqual([
+    "English · 03.srt",
+    "French · 03.srt",
+    "Spanish · 03.srt",
+  ]);
+});
+
 test.each(["localhost", "127.0.0.1"])("allows a keyless local proxy on %s", async (host) => {
   const request = mockFetch().mockResolvedValueOnce(Response.json({}));
   const baseUrl = "http://" + host + ":8080/api/v1/";

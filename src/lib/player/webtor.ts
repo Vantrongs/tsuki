@@ -64,7 +64,7 @@ function readFile(item: unknown): WebtorFileItem {
   return {
     id: identifier(item.id ?? item.index),
     path,
-    name: text(item.name) || path.split("/").at(-1)!,
+    name: text(item.name) || path.split(/[\\/]/).at(-1)!,
     size: typeof item.size === "number" && item.size >= 0 ? item.size : 0,
     mediaFormat: text(item.mediaFormat ?? item.media_format),
   };
@@ -241,7 +241,8 @@ export class WebtorClient {
     if (format !== "vtt" && format !== "srt" && format !== "ass")
       throw new Error("Unsupported subtitle format for " + file.name);
     const language = file.path.match(/\.([a-z]{2,3})\.[^.]+$/i)?.[1] ?? "und";
-    return { url, language, label: file.name, format };
+    const dir = file.path.split(/[\\/]/).at(-2);
+    return { url, language, label: dir ? dir + " · " + file.name : file.name, format };
   }
 }
 

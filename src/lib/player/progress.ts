@@ -150,6 +150,7 @@ type VideoState =
 export class VideoProgressGate {
   #state: VideoState;
   #seekStartedAt: number | null = null;
+  #hasCommittedOrMoved = false;
 
   constructor(
     private readonly writer: ProgressWriter,
@@ -159,13 +160,21 @@ export class VideoProgressGate {
       resumeAt > 0 ? { phase: "pending", target: resumeAt } : { phase: "ready", lastTime: 0 };
   }
 
+  expectStartupSeek(target: number) {
+    if (this.#state.phase !== "ready" || this.#hasCommittedOrMoved || this.#seekStartedAt !== null)
+      return;
+    this.#state = { phase: "seeking", target };
+  }
+
   handle(event: (typeof videoProgressEvents)[number], video: Video) {
     const state = this.#state;
+    const time = video.currentTime;
     if (event === "seeking") {
-      if (state.phase === "ready") this.#seekStartedAt = Date.now();
+      if (state.phase === "seeking" && Math.abs(time - state.target) > videoTolerance)
+        this.#state = { phase: "ready", lastTime: time };
+      if (this.#state.phase === "ready") this.#seekStartedAt = Date.now();
       return;
     }
-    const time = video.currentTime;
     if (video.readyState < 1 || !Number.isFinite(time)) return;
     if (event === "loadedmetadata") {
       if (state.phase !== "pending") return;
@@ -210,6 +219,7 @@ export class VideoProgressGate {
     }
     const recordedAt = this.#seekStartedAt ?? Date.now();
     this.#seekStartedAt = null;
+    this.#hasCommittedOrMoved = true;
     this.#state = { phase: "ready", lastTime: time };
     this.writer.record(
       sample(
@@ -331,7 +341,7 @@ export class EmbedProgressGate {
         this.#state = {
           phase: "at-restored",
           baseline: position,
-          restoreTarget: position <= embedJitter ? state.target : undefined,
+          restoreTarget: state.target,
         };
       }
       return;

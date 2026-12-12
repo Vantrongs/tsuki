@@ -603,7 +603,7 @@ test("returning to a previously saved time retries after a superseded write", as
   await expect(page.locator("article")).toContainText("25% watched");
 });
 
-for (const action of ["Retry", "Choose file"]) {
+for (const action of ["Retry", "Choose file", "Retry after failed list"]) {
   test(
     action + " reopens a torrent using Webtor settings changed in another tab",
     async ({ page, context }) => {
@@ -614,6 +614,7 @@ for (const action of ["Retry", "Choose file"]) {
       await endpoint.fill("https://old.test");
       await endpoint.blur();
       const requests: string[][] = [];
+      let failList = action === "Retry after failed list";
       await page.route("https://*.test/api/v1/resource**", (route) => {
         const request = route.request();
         const { hostname, pathname } = new URL(request.url());
@@ -621,13 +622,18 @@ for (const action of ["Retry", "Choose file"]) {
         if (changed) requests.push([pathname, request.headers().authorization]);
         if (pathname.endsWith("/resource"))
           return route.fulfill({ json: { id: changed ? "new" : "old" } });
-        if (pathname.endsWith("/list"))
+        if (pathname.endsWith("/list")) {
+          if (changed && failList) {
+            failList = false;
+            return route.fulfill({ status: 503 });
+          }
           return route.fulfill({
             json: [
               { path: "A/01.mkv", id: 1 },
               { path: "B/01.mkv", id: changed ? 3 : 2 },
             ],
           });
+        }
         if (!changed) return route.fulfill({ status: 403 });
         return route.fulfill({ json: { url: "/play.m3u8" } });
       });
@@ -649,12 +655,17 @@ for (const action of ["Retry", "Choose file"]) {
       await expect(page.locator("html")).toHaveClass(/dark/);
       if (action === "Retry") await page.getByRole("button", { name: "Retry" }).click();
       else await choice.click();
-      await expect(page.locator("video")).toBeVisible();
-      expect(requests).toEqual([
+      const reopen = [
         ["/api/v1/resource", "Bearer updated"],
         ["/api/v1/resource/new/list", "Bearer updated"],
-        ["/api/v1/resource/new/export/3", "Bearer updated"],
-      ]);
+      ];
+      if (action === "Retry after failed list") {
+        await expect(page.getByRole("alert")).toContainText("HTTP 503");
+        expect(requests.splice(0)).toEqual(reopen);
+        await page.getByRole("button", { name: "Retry" }).click();
+      }
+      await expect(page.locator("video")).toBeVisible();
+      expect(requests).toEqual([...reopen, ["/api/v1/resource/new/export/3", "Bearer updated"]]);
     },
   );
 }
@@ -738,7 +749,7 @@ test("native-only HLS receives Webtor VTT, SRT and ASS sidecars from the same se
     "src",
     "https://webtor.test/01.en.srt/~vtt/01.en.vtt?token=sample",
   );
-  await expect(page.locator('track[label="01.en.vtt"]')).toHaveAttribute(
+  await expect(page.locator('track[label="Season 1 · 01.en.vtt"]')).toHaveAttribute(
     "src",
     "https://webtor.test/track/1",
   );

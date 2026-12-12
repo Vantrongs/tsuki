@@ -71,6 +71,7 @@ export class PlayerSession {
   #id = 0;
   #controller?: AbortController;
   #torrent?: Torrent;
+  #fileHint?: string;
   #video?: HTMLVideoElement;
   #trackUrls = new Map<string, string>();
   #writer?: ProgressWriter;
@@ -138,8 +139,10 @@ export class PlayerSession {
   }
 
   retry(input: string, preferredEmbedId: string | null) {
+    const option = this.option;
     if (this.file) this.chooseFile(this.file);
-    else if (this.option && (this.plugin || this.#torrent)) this.select(this.option);
+    else if (option && (this.plugin || this.#torrent || this.#fileHint))
+      this.#start((signal) => this.#open(option, signal, this.#fileHint));
     else if (!this.plugin) this.direct(input);
     else this.resolve(preferredEmbedId);
   }
@@ -147,6 +150,7 @@ export class PlayerSession {
   resolve(preferredEmbedId: string | null) {
     const plugin = this.plugin;
     if (!plugin) return;
+    this.#fileHint = undefined;
     this.options = [];
     this.#start(async (signal) => {
       this.loading = "Finding releases…";
@@ -171,10 +175,12 @@ export class PlayerSession {
   }
 
   direct(input: string) {
+    this.#fileHint = undefined;
     this.#start(async (signal) => this.#open(directOption(input), signal));
   }
 
   select(option: PlaybackOption) {
+    this.#fileHint = undefined;
     this.#start((signal) => this.#open(option, signal));
   }
 
@@ -182,9 +188,10 @@ export class PlayerSession {
     const torrent = this.#torrent;
     const option = this.option;
     if (!torrent || !option) return;
+    this.#fileHint = file.path;
     const { webtorBaseUrl, webtorApiKey } = settingsStore.settings;
     if (webtorBaseUrl !== torrent.baseUrl || webtorApiKey !== torrent.apiKey) {
-      this.#start((signal) => this.#open(option, signal, file.path));
+      this.#start((signal) => this.#open(option, signal, this.#fileHint));
       return;
     }
     if (this.file === file && !this.error) {
@@ -333,13 +340,18 @@ export class PlayerSession {
     if (source.kind === "mp4") {
       video.src = source.url;
     } else {
-      void this.#attachHls(video, source.url, signal).catch((error) => {
+      void this.#attachHls(video, source.url, signal, gate).catch((error) => {
         if (!signal.aborted) this.#fail(normalizeError(error).message);
       });
     }
   }
 
-  async #attachHls(video: HTMLVideoElement, url: string, signal: AbortSignal) {
+  async #attachHls(
+    video: HTMLVideoElement,
+    url: string,
+    signal: AbortSignal,
+    gate: VideoProgressGate,
+  ) {
     const { default: Hls } = await import("hls.js");
     signal.throwIfAborted();
     if (!Hls.isSupported()) {
@@ -363,6 +375,13 @@ export class PlayerSession {
       this.subtitleIndex = hls.subtitleTrack;
     };
     const events = Hls.Events;
+    const onStartup = () => {
+      if (signal.aborted || !hls.hasEnoughToStart) return;
+      hls.off(events.FRAG_BUFFERED, onStartup);
+      // hls.js sets currentTime synchronously before the browser dispatches seeking.
+      if (video.paused && video.seeking) gate.expectStartupSeek(video.currentTime);
+    };
+    hls.on(events.FRAG_BUFFERED, onStartup);
     hls.on(events.MANIFEST_PARSED, refresh);
     hls.on(events.LEVELS_UPDATED, refresh);
     hls.on(events.LEVEL_SWITCHED, refresh);

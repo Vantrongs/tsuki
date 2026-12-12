@@ -27,6 +27,7 @@ test.each([
   ["Series Episode 007 [1920x1080].mkv", 7],
   ["01.MKV", 1],
   ["One Piece - 1100 (1080p).mkv", 1100],
+  ["Show 2 12 [AAC 5.1] [7.1] [2.0].mkv", 12],
 ] as const)("reads %s", (path, episode) => {
   expect(extractEpisodeNumberFromFilename(path)).toBe(episode);
 });
@@ -79,6 +80,8 @@ test("checks season directories before matching identical stems or episode numbe
 });
 
 test.each([
+  "Show 2 12.5.mkv",
+  "Show 2 12,5v2.mkv",
   "Show 2 - 12.5.mkv",
   "[Group] Mob Psycho 100 [12.5].mkv",
   "Show 2 - 12.5.en.ass",
@@ -105,7 +108,13 @@ test("sidecar quality suffixes are distinct from fractional episodes", () => {
 });
 
 test("fractional sidecars never match by stem or episode", () => {
-  const others = ["Show S01E12.5.en.ass", "Episode 12.5.srt", "12.5.vtt", "12,5.srt"].map(file);
+  const others = [
+    "Show S01E12.5.en.ass",
+    "Show S01E12.5v2.en.ass",
+    "Episode 12.5.srt",
+    "12.5.vtt",
+    "12,5.srt",
+  ].map(file);
   expect(matchingSubtitles(others, file("Show S01E12.mkv"))).toEqual([]);
   expect(matchingSubtitles(others, file("12.mkv"))).toEqual([]);
 });
