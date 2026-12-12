@@ -42,3 +42,12 @@ test("passes through VTT and rejects failed or aborted conversions", async () =>
   await expect(toVttTrackUrl(track, signal)).rejects.toThrow("HTTP 404");
   expect(request).toHaveBeenCalledTimes(1);
 });
+
+test("ASS blank lines and SRT arrows remain inside one WebVTT cue", () => {
+  expect(
+    assToVtt(String.raw`Dialogue: 0,0:00:01.20,1:02:03.45,Default,,0,0,0,,One\N\N  \N \NTwo`),
+  ).toBe("WEBVTT\n\n00:00:01.200 --> 01:02:03.450\nOne\nTwo\n");
+  expect(srtToVtt("00:00:01,000 --> 00:00:02,000\nA --> B --> C")).toBe(
+    "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nA --&gt; B --&gt; C\n",
+  );
+});

@@ -1,7 +1,12 @@
+import type { SubtitleTrack } from "@/types/plugin";
 import type { WebtorFileItem } from "./webtor";
 
 export const isVideoFile = (path: string) =>
-  /\.(mkv|mp4|m4v|webm|avi|mov|ts|m2ts|mpg|mpeg|ogm|flv|wmv)$/i.test(path);
+  /\.(mkv|mp4|m4v|webm|avi|mov|ts|m2ts|vob)$/i.test(path);
+export function isPlayableVideo(file: Pick<WebtorFileItem, "path" | "mediaFormat">) {
+  return file.mediaFormat.toLowerCase() === "video" || isVideoFile(file.path);
+}
+
 export const isSubtitleFile = (path: string) => /\.(vtt|srt|ass)$/i.test(path);
 
 function stem(path: string) {
@@ -13,10 +18,10 @@ function stem(path: string) {
 }
 
 const patterns = [
-  /(?:^|[^a-z0-9])s\d+[ ._-]*e(\d{1,4})(?:v\d+)?(?![a-z0-9])/,
-  /(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]*(\d{1,4})(?:v\d+)?(?![a-z0-9])/,
-  /[-–—]\s*(\d{1,4})(?:v\d+)?(?![a-z0-9])/,
-  /(?:^|[ ._[(])(\d{1,4})(?:v\d+)?(?=$|[ ._\])])/,
+  /(?:^|[^a-z0-9])s\d+[ ._-]*e(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)/,
+  /(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]*(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)/,
+  /[-–—]\s*(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)/,
+  /(?:^|[ ._[(])(?<!\d\.)(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)(?=$|[ ._\])])/,
 ];
 
 function episodeMatch(path: string) {
@@ -44,7 +49,7 @@ export function pickBestTorrentFile(
   targetEpisode: number,
   fileHint?: string,
 ): WebtorFileItem | null {
-  const videos = files.filter((file) => isVideoFile(file.path));
+  const videos = files.filter(isPlayableVideo);
   if (fileHint) {
     const hint = fileHint.toLowerCase();
     const hinted =
@@ -66,20 +71,39 @@ export function pickBestTorrentFile(
 }
 
 function season(path: string) {
-  const match = /(?:^|[^a-z0-9])s(?:eason)?[ ._-]*(\d+)(?=e\d|[^a-z0-9]|$)/i.exec(path);
-  return match ? Number(match[1]) : null;
+  for (const segment of path.split(/[\\/]/).reverse()) {
+    const single = segment.replace(
+      /(?:^|[^a-z0-9])s(?:easons?)?[ ._-]*\d+\s*[-–—]\s*(?:s(?:eason)?[ ._-]*)?\d+\b/gi,
+      " ",
+    );
+    const match = /(?:^|[^a-z0-9])s(?:eason)?[ ._-]*(\d+)(?=e\d|[^a-z0-9]|$)/i.exec(single);
+    if (match) return Number(match[1]);
+  }
+  return null;
 }
 
-export function matchingSubtitles(files: WebtorFileItem[], video: WebtorFileItem) {
+export function matchingSubtitles(
+  files: WebtorFileItem[],
+  video: WebtorFileItem,
+  tracks: Pick<SubtitleTrack, "url">[] = [],
+) {
+  const attached = new Set(
+    tracks.map(({ url }) => {
+      const path = new URL(url).pathname.split("/~vtt/")[0];
+      return decodeURIComponent(path.split("/").at(-1)!).toLowerCase();
+    }),
+  );
   const base = stem(video.path);
   const episode = extractEpisodeNumberFromFilename(video.path);
   const videoSeason = season(video.path);
   return files.filter(({ path }) => {
-    if (!isSubtitleFile(path)) return false;
+    if (!isSubtitleFile(path) || attached.has(path.split(/[\\/]/).at(-1)!.toLowerCase()))
+      return false;
     const subSeason = season(path);
     if (videoSeason !== null && subSeason !== null && videoSeason !== subSeason) return false;
     const sub = stem(path);
-    if (sub === base || sub.startsWith(base + ".")) return true;
+    if (sub === base) return true;
+    if (sub.startsWith(base + ".")) return !/^\d/.test(sub.slice(base.length + 1));
     return episode !== null && episode === extractEpisodeNumberFromFilename(path);
   });
 }

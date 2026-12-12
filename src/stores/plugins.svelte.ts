@@ -29,22 +29,28 @@ class PluginsStore extends StorageState {
   }
 
   updateInstalledPlugin(
-    id: string,
-    expectedUpdatedAt: number,
+    expected: InstalledPluginRecord,
     manifest: PluginManifestV1,
     bundleCode: string,
   ) {
-    return this.#write(
-      db.updateInstalledPlugin(id, expectedUpdatedAt, $state.snapshot(manifest), bundleCode),
-    );
+    return this.#write(db.updateInstalledPlugin(expected, $state.snapshot(manifest), bundleCode));
   }
 
   setEnabled(id: string, enabled: boolean) {
-    return this.#write(db.updatePlugin(id, { enabled }));
+    return this.#write(db.setPluginEnabled(id, enabled));
   }
 
-  updateSettings(id: string, settings: InstalledPluginRecord["settings"]) {
-    return this.#write(db.updatePlugin(id, { settings: $state.snapshot(settings) }));
+  async updateSettings(
+    id: string,
+    expectedUpdatedAt: number,
+    settings: InstalledPluginRecord["settings"],
+  ) {
+    try {
+      await db.updatePluginSettings(id, expectedUpdatedAt, $state.snapshot(settings));
+    } finally {
+      // A stale form must also see the current schema when BroadcastChannel is unavailable.
+      await this.hydrate();
+    }
   }
 
   remove(id: string) {

@@ -179,9 +179,9 @@ class Lru<K, V> {
     return entry.value;
   }
 
-  set(key: K, value: V, ttl: number) {
+  set(key: K, value: V, expires: number) {
     this.entries.delete(key);
-    this.entries.set(key, { value, expires: Date.now() + ttl });
+    this.entries.set(key, { value, expires });
     if (this.entries.size > this.capacity) this.entries.delete(this.entries.keys().next().value!);
   }
 
@@ -202,6 +202,7 @@ class Requests<K, V> extends Lru<K, V> {
     capacity: number,
     private load: (key: K, signal: AbortSignal) => Promise<V>,
     private ttl: (value: V) => number,
+    private onLoad?: (value: V, fetchedAt: number, expires: number) => void,
   ) {
     super(capacity);
   }
@@ -210,11 +211,14 @@ class Requests<K, V> extends Lru<K, V> {
     const flight: Flight<V> = { controller: new AbortController(), callers: new Set() };
     this.inFlight.set(key, flight);
     const { signal } = flight.controller;
+    const fetchedAt = Date.now();
     this.load(key, signal).then(
       (value) => {
         if (signal.aborted) return;
         this.inFlight.delete(key);
-        this.set(key, value, this.ttl(value));
+        const expires = Date.now() + this.ttl(value);
+        this.set(key, value, expires);
+        this.onLoad?.(value, fetchedAt, expires);
         for (const caller of flight.callers) caller.resolve(value);
       },
       (error: unknown) => {
@@ -295,8 +299,19 @@ async function loadDetail(id: number, signal: AbortSignal) {
   return detail;
 }
 
-const searchCache = new Requests(50, loadSearch, () => searchTtl);
-const summaryCache = new Lru<number, AnimeSummary>(200);
+const summaryCache = new Lru<number, { anime: AnimeSummary; fetchedAt: number }>(200);
+const searchCache = new Requests(
+  50,
+  loadSearch,
+  () => searchTtl,
+  (results, fetchedAt, expires) => {
+    for (const anime of results) {
+      const current = summaryCache.get(anime.id);
+      if (!current || current.fetchedAt < fetchedAt)
+        summaryCache.set(anime.id, { anime, fetchedAt }, expires);
+    }
+  },
+);
 const detailCache = new Requests(100, loadDetail, (anime) =>
   anime.status === "RELEASING" ? 3 * minute : 10 * minute,
 );
@@ -304,9 +319,11 @@ const detailCache = new Requests(100, loadDetail, (anime) =>
 export async function searchAnime(input: string, signal?: AbortSignal): Promise<AnimeSummary[]> {
   const search = input.trim();
   if (!search) return [];
-  const results = await searchCache.fetch(search, signal);
-  for (const anime of results) summaryCache.set(anime.id, anime, searchTtl);
-  return results;
+  signal?.throwIfAborted();
+  const cached = searchCache.get(search);
+  if (!cached) return searchCache.fetch(search, signal);
+  for (const anime of cached) summaryCache.get(anime.id);
+  return cached;
 }
 
 export function fetchAnimeDetail(id: number, signal?: AbortSignal) {
@@ -314,7 +331,7 @@ export function fetchAnimeDetail(id: number, signal?: AbortSignal) {
 }
 
 export function getCachedSummary(id: number): AnimeSummary | undefined {
-  return detailCache.get(id) ?? summaryCache.get(id);
+  return detailCache.get(id) ?? summaryCache.get(id)?.anime;
 }
 
 export function clearAniListCache() {

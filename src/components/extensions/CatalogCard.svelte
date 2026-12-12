@@ -3,7 +3,7 @@
   import Icon from "@/components/Icon.svelte";
   import { normalizeError } from "@/lib/errors";
   import { downloadAndVerifyPlugin } from "@/lib/plugins/catalog";
-  import { diffPermissions } from "@/lib/plugins/manifest";
+  import { diffPermissions, manifestContractKey } from "@/lib/plugins/manifest";
   import { pluginsStore } from "@/stores/plugins.svelte";
   import type { PluginManifestV1 } from "@/types/plugin";
 
@@ -12,11 +12,7 @@
   const additions = $derived(installed && diffPermissions(installed.manifest, manifest));
   const access = $derived(additions && [...additions.addedHosts, ...additions.addedEmbedOrigins]);
   const current = $derived(
-    !!installed &&
-      !access?.length &&
-      installed.manifest.version === manifest.version &&
-      installed.manifest.entry === manifest.entry &&
-      installed.manifest.integrity === manifest.integrity,
+    !!installed && manifestContractKey(installed.manifest) === manifestContractKey(manifest),
   );
   let busy = $state(false);
   let error = $state("");
@@ -41,12 +37,7 @@
       const record = await downloadAndVerifyPlugin(source, controller.signal);
       if (source !== manifest) throw new Error("The catalog changed. Review it and retry.");
       if (previous) {
-        await pluginsStore.updateInstalledPlugin(
-          previous.id,
-          previous.updatedAt,
-          source,
-          record.bundleCode,
-        );
+        await pluginsStore.updateInstalledPlugin(previous, source, record.bundleCode);
       } else {
         await pluginsStore.install(record);
       }

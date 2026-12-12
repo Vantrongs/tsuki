@@ -36,11 +36,17 @@
 		}
 	}
 
-	# Optional Prowlarr search endpoint for indexer 1.
+	# Optional Prowlarr search (indexer 1) and generated downloads.
 	# @torznab path /torznab /torznab/*
 	# handle @torznab {
 	# 	import cors
 	# 	rewrite * /1/api
+	# 	reverse_proxy prowlarr:9696
+	# }
+
+	# @torznab_download path_regexp ^/[0-9]+/download(?:/.*)?$
+	# handle @torznab_download {
+	# 	import cors
 	# 	reverse_proxy prowlarr:9696
 	# }
 

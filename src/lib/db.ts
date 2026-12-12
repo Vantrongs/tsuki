@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import { pluginSettings } from "./plugins/manifest";
+import { manifestContractKey, pluginSettings } from "./plugins/manifest";
 import type { AnimeSummary } from "@/types/anime";
 import type { InstalledPluginRecord, PluginManifestV1 } from "@/types/plugin";
 import type { ContinueWatchingEntry, EpisodeProgress, Settings } from "@/types/storage";
@@ -172,14 +172,19 @@ export async function installPlugin(record: InstalledPluginRecord) {
 }
 
 export async function updateInstalledPlugin(
-  id: string,
-  expectedUpdatedAt: number,
+  expected: InstalledPluginRecord,
   nextManifest: PluginManifestV1,
   nextBundleCode: string,
 ) {
   const tx = (await database()).transaction("plugins", "readwrite");
-  const live = await tx.store.get(id);
-  if (!live || live.updatedAt !== expectedUpdatedAt) {
+  const live = await tx.store.get(expected.id);
+  // A concurrent settings save advances updatedAt but can still be merged into this download.
+  if (
+    !live ||
+    live.installedAt !== expected.installedAt ||
+    live.bundleCode !== expected.bundleCode ||
+    manifestContractKey(live.manifest) !== manifestContractKey(expected.manifest)
+  ) {
     throw new Error("The extension was removed or updated during download. Review it and retry.");
   }
   const record = {
@@ -193,15 +198,31 @@ export async function updateInstalledPlugin(
   notify("plugins");
 }
 
-export async function updatePlugin(
+export async function updatePluginSettings(
   id: string,
-  patch: Partial<Pick<InstalledPluginRecord, "enabled" | "settings">>,
+  expectedUpdatedAt: number,
+  nextSettings: InstalledPluginRecord["settings"],
 ) {
   const tx = (await database()).transaction("plugins", "readwrite");
   const record = await tx.store.get(id);
+  if (!record || record.updatedAt !== expectedUpdatedAt) {
+    throw new Error(
+      "The extension was removed or updated while you were editing. Review the current settings and retry.",
+    );
+  }
+  const settings = pluginSettings(record.manifest, { ...record, settings: nextSettings });
+  await Promise.all([
+    tx.store.put({ ...record, settings, updatedAt: Math.max(Date.now(), record.updatedAt + 1) }),
+    tx.done,
+  ]);
+  notify("plugins");
+}
+
+export async function setPluginEnabled(id: string, enabled: boolean) {
+  const tx = (await database()).transaction("plugins", "readwrite");
+  const record = await tx.store.get(id);
   if (!record) throw new Error(`Plugin ${id} is not installed`);
-  // Only a new bundle or manifest invalidates a pending catalog update.
-  await Promise.all([tx.store.put({ ...record, ...patch }), tx.done]);
+  await Promise.all([tx.store.put({ ...record, enabled }), tx.done]);
   notify("plugins");
 }
 

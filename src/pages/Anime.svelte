@@ -27,8 +27,8 @@
 
   let progressFailure = $state("");
 
+  let progressRevision = 0;
   onMount(() => {
-    let progressRevision = 0;
     const disconnect = pluginsStore.connect();
     async function refresh() {
       const revision = ++progressRevision;
@@ -78,6 +78,7 @@
     // The outgoing player may flush after the route has moved to another episode.
     const current = selectedEpisode;
     return (progress: Pick<PlaybackProgress, "completed" | "positionSec">) => {
+      progressRevision++;
       if (progress.completed || progress.positionSec > 0) watchedEpisodes.add(current);
       else watchedEpisodes.delete(current);
     };

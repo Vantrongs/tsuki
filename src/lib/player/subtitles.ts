@@ -12,8 +12,12 @@ function cue(start: string, end: string, text: string) {
     const [, hours, minutes, seconds, fraction] = match;
     return hours.padStart(2, "0") + ":" + minutes + ":" + seconds + "." + fraction.padEnd(3, "0");
   }
-  if (!text.trim()) throw new Error("Empty subtitle cue.");
-  return timestamp(start) + " --> " + timestamp(end) + "\n" + text.trim();
+  const payload = text
+    .trim()
+    .replace(/\n(?:[ \t]*\n)+/g, "\n")
+    .replaceAll("-->", "--&gt;");
+  if (!payload) throw new Error("Empty subtitle cue.");
+  return timestamp(start) + " --> " + timestamp(end) + "\n" + payload;
 }
 
 export function srtToVtt(input: string) {

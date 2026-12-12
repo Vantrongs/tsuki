@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   extractEpisodeNumberFromFilename,
+  isPlayableVideo,
   isSubtitleFile,
   isVideoFile,
   matchingSubtitles,
@@ -71,4 +72,59 @@ test("checks season directories before matching identical stems or episode numbe
   const matches = ["Season 01/01.en.vtt", "S01/E01.ass", "subs/01.srt"].map(file);
   const others = ["Season 2/01.en.vtt", "S02/01.ass", "Season 2/E01.srt"].map(file);
   expect(matchingSubtitles([...matches, ...others], file("Season 1/01.mkv"))).toEqual(matches);
+});
+
+test.each([
+  "Episode 12.5.mkv",
+  "Show - 12.5.mkv",
+  "S01E12.5.mkv",
+  "12.5.mkv",
+  "Show S01E12.5.en.ass",
+  "E12,5.ass",
+  "12,5.mkv",
+])("ignores fractional episode %s", (path) => {
+  expect(extractEpisodeNumberFromFilename(path)).toBeNull();
+});
+
+test("fractional sidecars never match by stem or episode", () => {
+  const others = ["Show S01E12.5.en.ass", "Episode 12.5.srt", "12.5.vtt", "12,5.srt"].map(file);
+  expect(matchingSubtitles(others, file("Show S01E12.mkv"))).toEqual([]);
+  expect(matchingSubtitles(others, file("12.mkv"))).toEqual([]);
+});
+
+test.each(["Show S01-S02", "Show Season 1-2", "Show Seasons 1-2", "Show S02"])(
+  "nearest season wins within %s",
+  (root) => {
+    const match = file(root + "/Season 1/01.en.ass");
+    const other = file(root + "/Season 2/01.en.ass");
+    const override = file(root + "/Season 2/Show S01E01.srt");
+    expect(matchingSubtitles([match, other, override], file(root + "/Season 1/01.mkv"))).toEqual([
+      match,
+      override,
+    ]);
+  },
+);
+
+test("a season range alone does not impose its first season on subtitles", () => {
+  const track = file("Show S01-S02/01.en.ass");
+  expect(matchingSubtitles([track], file("Season 2/01.mkv"))).toEqual([track]);
+});
+
+test("Webtor video metadata supplements the supported extensions", () => {
+  const video = { ...file("01.unknown"), mediaFormat: "Video" };
+  expect(isPlayableVideo(video)).toBe(true);
+  expect(isVideoFile("movie.VOB")).toBe(true);
+  const unsupported = ["wmv", "mpg", "mpeg", "ogm", "flv"].map((ext) => file("S01E01." + ext));
+  expect(unsupported.some(isPlayableVideo)).toBe(false);
+  expect(pickBestTorrentFile([...unsupported, video, file("02.vob")], 1)).toBe(video);
+});
+
+test("Webtor attached tracks match encoded, case-insensitive sidecar names before export", () => {
+  const files = ["Show 01.en.srt", "subs/Show 01.ru.ass", "Show 01.es.vtt"].map(file);
+  expect(
+    matchingSubtitles(files, file("Show 01.mkv"), [
+      { url: "https://webtor.test/SHOW%2001.EN.srt/~vtt/converted.vtt?key=example" },
+      { url: "https://webtor.test/Show%2001.ru.ass?download=true" },
+    ]),
+  ).toEqual([files[2]]);
 });

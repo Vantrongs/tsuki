@@ -117,6 +117,8 @@ export function validateManifestV1(
   if (input.description !== undefined && typeof input.description !== "string") {
     return invalid("description");
   }
+  if (input.requiresMal !== undefined && typeof input.requiresMal !== "boolean")
+    return invalid("requiresMal");
   if (!parsePluginUrl(input.entry)) return invalid("entry URL");
   if (
     !strings(input.capabilities) ||
@@ -162,6 +164,34 @@ export async function verifySubresourceIntegrity(
   return integrity === algorithm + "-" + btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 
+export function manifestContractKey(manifest: PluginManifestV1): string {
+  const { version, entry, integrity, capabilities, permissions, settingsSchema, requiresMal } =
+    manifest;
+  const sorted = (values: string[] = []) => [...new Set(values)].sort();
+  return JSON.stringify({
+    version,
+    entry,
+    integrity,
+    capabilities: sorted(capabilities),
+    permissions: {
+      hosts: sorted(permissions.hosts),
+      embedOrigins: sorted(permissions.embedOrigins),
+      needsProxy: permissions.needsProxy ?? false,
+    },
+    settingsSchema: (settingsSchema ?? []).map(
+      ({ key, label, type, default: initial, placeholder, options }) => ({
+        key,
+        label,
+        type,
+        default: initial,
+        placeholder,
+        options: options?.map(({ label, value }) => ({ label, value })),
+      }),
+    ),
+    requiresMal,
+  });
+}
+
 export function pluginSettings(manifest: PluginManifestV1, previous?: InstalledPluginRecord) {
   const settings: InstalledPluginRecord["settings"] = {};
   const types = new Map(previous?.manifest.settingsSchema?.map((field) => [field.key, field.type]));
@@ -169,12 +199,14 @@ export function pluginSettings(manifest: PluginManifestV1, previous?: InstalledP
     const value = previous?.settings[field.key];
     if (
       value !== undefined &&
+      typeof value === (field.type === "boolean" ? "boolean" : "string") &&
       types.get(field.key) === field.type &&
       (field.type !== "select" || field.options?.some((option) => option.value === value))
     ) {
       settings[field.key] = value;
-    } else if (field.default !== undefined) {
-      settings[field.key] = field.default;
+    } else {
+      const initial = field.default ?? field.options?.[0]?.value;
+      if (initial !== undefined) settings[field.key] = initial;
     }
   }
   return settings;

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { PlaybackOption, PluginManifestV1 } from "@/types/plugin";
 import {
   diffPermissions,
+  manifestContractKey,
   pluginSettings,
   isHostPermitted,
   validateManifestV1,
@@ -42,6 +43,7 @@ test("rejects malformed or partial manifests", () => {
   for (const [field, values] of Object.entries({
     id: ["", "A", "_bad", "a".repeat(65), "ok/test"],
     schemaVersion: [2, "1"],
+    requiresMal: ["true"],
     name: [" ", null],
     version: ["v1", "1.0", "01.0.0", "1.2.3-01", "1.2.3-rc..1", "1.0.0+"],
     entry: ["", "http://example.org", "data:,code", "javascript:void(0)", "//test", "https:/test"],
@@ -223,4 +225,78 @@ test("updates keep compatible edits and default new or incompatible fields", () 
       },
     ),
   ).toEqual({ enabled: false, language: "en", changed: "new", added: "new" });
+});
+
+test("contract keys canonicalize unordered permissions and object keys while preserving option order", () => {
+  const options = [
+    { label: "A", value: "a" },
+    { label: "B", value: "b" },
+  ];
+  const field = { type: "select", key: "language", label: "Language", options } as const;
+  const original: PluginManifestV1 = {
+    ...manifest,
+    capabilities: ["source:embed", "source:stream"],
+    settingsSchema: [field],
+  };
+  const key = manifestContractKey(original);
+  expect(
+    manifestContractKey({
+      ...original,
+      name: "Renamed",
+      permissions: { hosts: [...manifest.permissions.hosts].reverse(), embedOrigins: [] },
+      capabilities: ["source:stream", "source:embed"],
+      settingsSchema: [
+        {
+          key: field.key,
+          type: field.type,
+          label: field.label,
+          options: options.map(({ label, value }) => ({ value, label })),
+        },
+      ],
+    }),
+  ).toBe(key);
+  const changes: Partial<PluginManifestV1>[] = [
+    { version: "2.0.0" },
+    { entry: "https://plugins.test/b.js" },
+    { integrity: "sha256-YWJj" },
+    { capabilities: ["source:stream"] },
+    { requiresMal: true },
+    { permissions: { hosts: [manifest.permissions.hosts[0]] } },
+    { permissions: { ...manifest.permissions, needsProxy: true } },
+    { permissions: { ...manifest.permissions, embedOrigins: ["https://embed.test"] } },
+    { settingsSchema: [] },
+    { settingsSchema: [{ ...field, options: [...options].reverse() }] },
+    { settingsSchema: [{ ...field, default: "b" }] },
+  ];
+  for (const change of changes)
+    expect(manifestContractKey({ ...original, ...change })).not.toBe(key);
+});
+
+test("select settings initialize to the first option and replace obsolete values", () => {
+  const next: PluginManifestV1 = {
+    ...manifest,
+    settingsSchema: [
+      {
+        type: "select",
+        key: "lang",
+        label: "Language",
+        options: [
+          { label: "English", value: "en" },
+          { label: "French", value: "fr" },
+        ],
+      },
+    ],
+  };
+  const previous = {
+    id: manifest.id,
+    enabled: true,
+    installedAt: 1,
+    updatedAt: 1,
+    bundleCode: null,
+    manifest: next,
+    settings: { lang: "fr" },
+  };
+  expect(pluginSettings(next)).toEqual({ lang: "en" });
+  expect(pluginSettings(next, previous)).toEqual({ lang: "fr" });
+  expect(pluginSettings(next, { ...previous, settings: { lang: "old" } })).toEqual({ lang: "en" });
 });

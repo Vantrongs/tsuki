@@ -264,23 +264,26 @@ function seek(page: Page, time: number) {
   }, time);
 }
 
+function savedPosition(db: Awaited<ReturnType<typeof historyDatabase>>) {
+  return db.evaluate(
+    (database) =>
+      new Promise<number>((resolve, reject) => {
+        const read = database
+          .transaction("episodeProgress")
+          .objectStore("episodeProgress")
+          .get([21, 1]);
+        read.onsuccess = () => resolve(read.result.positionSec);
+        read.onerror = () => reject(read.error);
+      }),
+  );
+}
+
 test("automatic restore and disposal leave another tab's progress alone, user seeks can reset it", async ({
   page,
   context,
 }) => {
   const db = await historyDatabase(page);
-  const position = () =>
-    db.evaluate(
-      (database) =>
-        new Promise<number>((resolve, reject) => {
-          const read = database
-            .transaction("episodeProgress")
-            .objectStore("episodeProgress")
-            .get([21, 1]);
-          read.onsuccess = () => resolve(read.result.positionSec);
-          read.onerror = () => reject(read.error);
-        }),
-    );
+  const position = () => savedPosition(db);
   await openStream(page);
   await seek(page, 25);
   await expect(page.getByText("Playback recorded")).toBeAttached();
@@ -334,10 +337,12 @@ test("detail and unrelated plugin updates keep the video and converted tracks al
   await mockAniList(page, new Promise<void>((resolve) => (finish = resolve)));
   await page.route("https://video.test/sample.mp4", () => {});
   await page.route("https://video.test/sub.srt", (route) =>
-    route.fulfill({ body: "1\n00:00:00,000 --> 00:00:01,000\nHello" }),
+    route.fulfill({ body: "1\n00:00:00,000 --> 00:00:01,000\nHello --> there" }),
   );
   await page.route("https://video.test/sub.ass", (route) =>
-    route.fulfill({ body: "Dialogue: 0,0:00:02.30,0:00:04.45,Default,,0,0,0,,World" }),
+    route.fulfill({
+      body: "Dialogue: 0,0:00:02.30,0:00:04.45,Default,,0,0,0,,World\\N\\Ncontinued",
+    }),
   );
   await page.route("https://video.test/missing.srt", (route) => route.fulfill({ status: 404 }));
   await install(
@@ -358,6 +363,19 @@ test("detail and unrelated plugin updates keep the video and converted tracks al
   await page.getByRole("button", { name: "Demo" }).click();
   await expect(page.locator("track")).toHaveCount(2);
   await expect(page.getByRole("alert")).toContainText("missing.srt. HTTP 404");
+  const tracks = page.locator("track");
+  await tracks.evaluateAll((elements: HTMLTrackElement[]) => {
+    for (const element of elements) element.track.mode = "hidden";
+  });
+  await expect
+    .poll(() =>
+      tracks.evaluateAll((elements: HTMLTrackElement[]) =>
+        elements.map(({ track }) =>
+          Array.from(track.cues ?? [], (cue) => (cue as VTTCue).getCueAsHTML().textContent),
+        ),
+      ),
+    )
+    .toEqual([["Hello --> there"], ["World\ncontinued"]]);
   const urls = await page
     .locator("track")
     .evaluateAll((tracks: HTMLTrackElement[]) => tracks.map((t) => t.src));
@@ -439,21 +457,46 @@ test("native-only HLS receives Webtor VTT, SRT and ASS sidecars from the same se
       type === "application/vnd.apple.mpegurl" ? "maybe" : "";
   });
   const files = [
-    "Season 1/01.mkv",
+    "Season 1/01.container",
     "Season 1/01.en.vtt",
     "Season 1/01.ru.srt",
     "Season 1/01.ja.ass",
     "Season 2/01.en.vtt",
+    "Season 1/01.en.srt",
+    "Season 1/01.es.vtt",
   ];
   const exports: string[] = [];
   await page.route("https://webtor.test/api/v1/resource**", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/resource")) return route.fulfill({ json: { id: "r" } });
     if (path.endsWith("/list"))
-      return route.fulfill({ json: files.map((path, id) => ({ path, id })) });
+      return route.fulfill({
+        json: files.map((path, id) => ({ path, id, mediaFormat: id === 0 ? "VIDEO" : "" })),
+      });
     const id = path.split("/").at(-1)!;
     exports.push(id);
-    return route.fulfill({ json: { url: id === "0" ? "/play.m3u8" : "/track/" + id } });
+    if (id === "0")
+      return route.fulfill({
+        json: {
+          exports: {
+            stream: {
+              url: "/play.m3u8",
+              html_tag: {
+                tracks: [
+                  {
+                    src: "/01.en.srt/~vtt/01.en.vtt?token=sample",
+                    srclang: "en",
+                    label: "Attached",
+                  },
+                ],
+              },
+            },
+          },
+        },
+      });
+    return route.fulfill({
+      json: { url: id === "5" ? "/01.en.srt?download=true" : "/track/" + id },
+    });
   });
   await page.route("https://webtor.test/play.m3u8", () => {});
   await page.route("https://webtor.test/track/1", (route) => route.fulfill({ body: "WEBVTT\n\n" }));
@@ -467,13 +510,181 @@ test("native-only HLS receives Webtor VTT, SRT and ASS sidecars from the same se
   await page.getByLabel("Magnet or stream URL").fill("magnet:?xt=urn:btih:" + "a".repeat(40));
   await page.getByRole("button", { name: "Load stream" }).click();
   await expect(page.locator("video")).toHaveAttribute("src", "https://webtor.test/play.m3u8");
-  await expect(page.locator("track")).toHaveCount(3);
-  await expect(page.locator('track[srclang="en"]')).toHaveAttribute(
+  await expect(page.locator('track[srclang="es"]')).toHaveCount(1);
+  await expect(page.locator("track")).toHaveCount(5);
+  await expect(page.locator('track[label="Attached"]')).toHaveAttribute(
+    "src",
+    "https://webtor.test/01.en.srt/~vtt/01.en.vtt?token=sample",
+  );
+  await expect(page.locator('track[label="01.en.vtt"]')).toHaveAttribute(
     "src",
     "https://webtor.test/track/1",
   );
   for (const lang of ["ru", "ja"])
     await expect(page.locator('track[srclang="' + lang + '"]')).toHaveAttribute("src", /^blob:/);
-  expect(exports).toEqual(["0", "1", "2", "3"]);
+  expect(exports).toEqual(["0", "1", "2", "3", "6"]);
   await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("a stale extension settings form reports a conflict and reloads the updated schema", async ({
+  page,
+  context,
+}) => {
+  await install(page, "export {}");
+  await page.locator("summary").click();
+  await page.getByLabel("Language").fill("draft");
+  const other = await context.newPage();
+  const next = {
+    ...manifest,
+    settingsSchema: [
+      ...manifest.settingsSchema,
+      { key: "extra", label: "Extra", type: "text", default: "added" },
+    ],
+  };
+  await review(other, next);
+  await other.route(manifest.entry, (route) => route.fulfill({ body: "export {}" }));
+  await other.getByRole("button", { name: "Update" }).click();
+  await expect(other.getByRole("button", { name: "Installed", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Language")).toHaveValue("draft");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByRole("alert")).toContainText("removed or updated");
+  await expect(page.getByLabel("Extra")).toHaveValue("added");
+  await expect(page.getByLabel("Language")).toHaveValue("en");
+  await page.getByLabel("Language").fill("fr");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await other.reload();
+  await other.locator("summary").click();
+  await expect(other.getByLabel("Language")).toHaveValue("fr");
+  await expect(other.getByLabel("Extra")).toHaveValue("added");
+});
+
+for (const bridge of ["tsuki-v1", "kodik"]) {
+  test(
+    bridge + " restore, pause and disposal preserve another tab's later seek",
+    async ({ page, context }) => {
+      const other = await context.newPage();
+      const url = "https://embed.test/episode";
+      const plugin = {
+        ...manifest,
+        capabilities: ["source:embed"],
+        permissions: { hosts: [], embedOrigins: ["https://embed.test"] },
+      };
+      const source = { kind: "embed", url, bridge };
+      await install(
+        other,
+        `export function resolve() {
+      return [{id:"1",label:"Episode",source:${JSON.stringify(source)}}];
+    }`,
+        plugin,
+      );
+      await mockAniList(other);
+      await other.route(url, (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: `<body>
+      <script>addEventListener("message", event => document.body.textContent = JSON.stringify(event.data))</script>
+    </body>`,
+        }),
+      );
+      const db = await historyDatabase(page);
+      await openStream(page);
+      await seek(page, 25);
+      await expect.poll(() => savedPosition(db)).toBe(25);
+      await other.goto("/#/anime/21");
+      await other.getByRole("button", { name: "Demo" }).click();
+      const frame = other.frameLocator('iframe[src="https://embed.test/episode"]').locator("body");
+      const kodik = bridge === "kodik";
+      const time = (positionSec: number) =>
+        kodik
+          ? { key: "kodik_player_time_update", value: positionSec }
+          : { type: "tsuki:embed:time", positionSec, durationSec: 100 };
+      const pause = kodik ? { key: "kodik_player_pause" } : { type: "tsuki:embed:pause" };
+      await frame.evaluate(
+        (_, event) => parent.postMessage(event, "*"),
+        kodik ? time(0) : { type: "tsuki:embed:ready" },
+      );
+      await expect(frame).toHaveText(
+        JSON.stringify(
+          kodik
+            ? { key: "kodik_player_api", value: { method: "seek", seconds: 25 } }
+            : { type: "tsuki:embed:seek", seconds: 25 },
+        ),
+      );
+      await seek(page, 70);
+      await expect.poll(() => savedPosition(db)).toBe(70);
+      await other.evaluate(() => {
+        window.addEventListener("message", (event) => {
+          if (event.origin === "https://embed.test" && event.data === "finished")
+            document.title = "Paused";
+        });
+      });
+      await frame.evaluate(
+        (_, events) => {
+          for (const event of events) parent.postMessage(event, "*");
+        },
+        [time(1), time(25), pause, "finished"],
+      );
+      await expect(other).toHaveTitle("Paused");
+      await other.getByRole("link", { name: "Home", exact: true }).click();
+      await expect(other.locator("article")).toContainText("70% watched");
+      expect(await savedPosition(db)).toBe(70);
+    },
+  );
+}
+
+test("same-version manifest permission changes invalidate playback and keep errors actionable", async ({
+  page,
+  context,
+}) => {
+  await mockAniList(page);
+  const code = `export async function resolve(_, ctx) {
+    await ctx.fetch("https://api.test/source");
+    return [{id:"video", label:"Video", source:{kind:"mp4", url:"https://video.test/movie.mp4"}}];
+  }`;
+  await page.route("https://api.test/source", (route) => route.fulfill({ body: "ok" }));
+  await page.route("https://video.test/movie.mp4", () => {});
+  await install(page, code);
+  await page.goto("/#/anime/21");
+  await page.getByRole("button", { name: "Demo" }).click();
+  await expect(page.locator("video")).toBeVisible();
+  const other = await context.newPage();
+  await review(other, { ...manifest, permissions: { hosts: [] } });
+  await other.route(manifest.entry, (route) => route.fulfill({ body: code }));
+  await other.getByRole("button", { name: "Update" }).click();
+  await expect(page.getByRole("alert")).toContainText("Host not permitted");
+  await expect(page.locator("video")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+});
+
+test("a blank playback failure still presents a Retry action", async ({ page }) => {
+  await mockAniList(page);
+  await install(page, 'export function resolve() { throw "  "; }');
+  await page.goto("/#/anime/21");
+  await page.getByRole("button", { name: "Demo" }).click();
+  await expect(page.getByRole("alert")).toContainText("Playback failed.");
+  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+});
+
+test("reloading a stream samples the video before teardown and resumes that position", async ({
+  page,
+}) => {
+  await openStream(page);
+  await page.locator("video").evaluate((video: HTMLVideoElement) => {
+    video.currentTime = 31;
+  });
+  const original = await page.locator("video").elementHandle();
+  await page.getByRole("button", { name: "Load stream" }).click();
+  await original.waitForElementState("hidden");
+  const restored = await page.locator("video").evaluate((video: HTMLVideoElement) => {
+    Object.defineProperties(video, {
+      readyState: { value: HTMLMediaElement.HAVE_METADATA },
+      duration: { value: 100 },
+      currentTime: { value: 0, writable: true },
+    });
+    video.dispatchEvent(new Event("loadedmetadata"));
+    return video.currentTime;
+  });
+  expect(restored).toBe(31);
 });

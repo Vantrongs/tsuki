@@ -20,6 +20,7 @@ export interface PluginManifestV1 {
   capabilities: PluginCapability[];
   entry: string;
   integrity?: string;
+  requiresMal?: boolean;
   permissions: { hosts: string[]; embedOrigins?: string[]; needsProxy?: boolean };
   settingsSchema?: PluginSettingField[];
 }

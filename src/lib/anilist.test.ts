@@ -261,3 +261,38 @@ test("clear aborts pending shared details and a late response cannot replace the
   expect(getCachedSummary(1)?.status).toBe("FINISHED");
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+test("cached searches neither overwrite newer summaries nor renew the original TTL", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  setSystemTime(start);
+  const request = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(page(1, 2))
+    .mockResolvedValueOnce(
+      Response.json({ data: { Page: { media: [{ ...media(1), episodes: 30 }] } } }),
+    );
+  await searchAnime("old");
+  setSystemTime(start + 60_000);
+  await searchAnime("new");
+  setSystemTime(start + 4 * 60_000);
+  expect((await searchAnime("old"))[0].episodes).toBe(24);
+  expect(getCachedSummary(1)?.episodes).toBe(30);
+  setSystemTime(start + 5 * 60_000);
+  expect(getCachedSummary(2)).toBeUndefined();
+  expect(getCachedSummary(1)?.episodes).toBe(30);
+  setSystemTime(start + 6 * 60_000);
+  expect(getCachedSummary(1)).toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+test("an older search arriving late cannot replace a fresher summary", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  setSystemTime(start);
+  const first = Promise.withResolvers<Response>();
+  spyOn(globalThis, "fetch").mockReturnValueOnce(first.promise).mockResolvedValueOnce(page(1));
+  const pending = searchAnime("slow");
+  setSystemTime(start + 100);
+  await searchAnime("fast");
+  first.resolve(Response.json({ data: { Page: { media: [{ ...media(1), episodes: 12 }] } } }));
+  expect((await pending)[0].episodes).toBe(12);
+  expect(getCachedSummary(1)?.episodes).toBe(24);
+});

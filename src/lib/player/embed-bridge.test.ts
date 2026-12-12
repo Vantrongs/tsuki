@@ -72,6 +72,13 @@ test("normalizes structured tsuki-v1 messages only in that protocol", () => {
     positionSec: 1,
     durationSec: 3,
   });
+  expect(parse({ type: "tsuki:embed:pause" })).toEqual({ type: "pause" });
+  for (const message of [undefined, "", "  \t"]) {
+    expect(parse({ type: "tsuki:embed:error", message })).toEqual({
+      type: "error",
+      message: "Embed playback failed.",
+    });
+  }
   expect(parse({ type: "tsuki:embed:ended" })).toEqual({ type: "ended" });
   expect(parse({ type: "tsuki:embed:error", message: "offline" })).toEqual({
     type: "error",

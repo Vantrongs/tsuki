@@ -1,7 +1,9 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import Icon from "@/components/Icon.svelte";
+  import type { Progress } from "@/lib/player/progress";
   import { PlayerSession } from "@/lib/player/session.svelte";
+  import { manifestContractKey } from "@/lib/plugins/manifest";
   import { pluginsStore } from "@/stores/plugins.svelte";
   import type { AnimeDetail, AnimeSummary } from "@/types/anime";
   import type { InstalledPluginRecord, PlaybackOption } from "@/types/plugin";
@@ -17,11 +19,7 @@
     anime: AnimeDetail | AnimeSummary;
     episode: number;
     onEpisodeChange?: (episode: number) => void;
-    onProgress?: (progress: {
-      positionSec: number;
-      durationSec: number | null;
-      completed: boolean;
-    }) => void;
+    onProgress?: (progress: Progress) => void;
   } = $props();
 
   let pluginId = $state<string | null>(null);
@@ -33,8 +31,7 @@
     plugins.find((plugin) => plugin.id === pluginId && !missingMal(plugin)) ?? null,
   );
   const sourceId = $derived(selected?.id);
-  const version = $derived(selected?.manifest.version);
-  const entry = $derived(selected?.manifest.entry);
+  const contract = $derived(selected && manifestContractKey(selected.manifest));
   const bundle = $derived(selected?.bundleCode);
   const settings = $derived(JSON.stringify(selected?.settings ?? null));
   const title = $derived(anime.title + " · Episode " + episode);
@@ -46,10 +43,7 @@
     "inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-rose-700 px-4 py-2 font-semibold text-white hover:bg-rose-800";
 
   function missingMal({ id, manifest }: InstalledPluginRecord) {
-    return (
-      anime.idMal === null &&
-      (id === "kodik" || ("requiresMal" in manifest && manifest.requiresMal === true))
-    );
+    return anime.idMal === null && (id === "kodik" || manifest.requiresMal === true);
   }
 
   function optionLabel(option: PlaybackOption) {
@@ -68,8 +62,7 @@
     void animeId;
     void episode;
     void sourceId;
-    void version;
-    void entry;
+    void contract;
     void bundle;
     void settings;
     const current = untrack(
@@ -199,9 +192,8 @@
             {title}
             url={media.source.url}
             bridge={media.source.bridge}
-            resumeAt={media.resumeAt}
             signal={media.signal}
-            onEvent={(event) => player.embedEvent(event, media.signal)}
+            onEvent={(event, send) => player.embedEvent(event, send, media.signal)}
           />
         {:else}
           <!-- svelte-ignore a11y_media_has_caption (Tracks come from the selected release and HLS manifest.) -->

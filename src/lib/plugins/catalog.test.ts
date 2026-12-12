@@ -129,7 +129,7 @@ async function reference(id: string) {
   }
 }
 
-test("reference RSS resolver turns Nyaa hashes into magnets and parses Torznab attributes", async () => {
+test("reference RSS resolver prefers explicit magnets, then HTTPS downloads, then hashes", async () => {
   const resolve = await reference("nyaa-torznab");
   const hash = "a".repeat(40);
   const nyaa = await resolve(
@@ -145,14 +145,20 @@ test("reference RSS resolver turns Nyaa hashes into magnets and parses Torznab a
     quality: "1080p",
     seeders: 42,
     label: "A & B 03 [1080p]",
-    source: { kind: "magnet", uri: "magnet:?xt=urn:btih:" + hash },
+    source: { kind: "torrent", url: "https://nyaa.si/download/123.torrent" },
   });
   const result = await resolve(
     { endpoint: "https://localhost/torznab", apiKey: "a&b" },
     new Response(`<rss><channel>
       <item><title>A &amp; B 720p</title><torznab:attr name="seeders" value="0" />
+      <enclosure url="https://files.test/other.torrent" />
       <torznab:attr value="magnet:?xt=urn:btih:${hash}&amp;dn=Test" name="magneturl" /></item>
-      <item><title>Other</title><enclosure url="https://files.test/1.torrent" /></item>
+      <item><title>Private</title><link>https://files.test/1.torrent</link>
+        <enclosure url="https://localhost/5/download?apikey=test&amp;id=4" />
+        <torznab:attr name="infohash" value="${hash}" /></item>
+      <item><title>Link</title><enclosure url="http://files.test/1.torrent" />
+        <link>https://files.test/2.torrent</link><torznab:attr name="infohash" value="${hash}" /></item>
+      <item><title>Hash</title><nyaa:infoHash>${hash}</nyaa:infoHash></item>
     </channel></rss>`),
   );
   expect(result.url.searchParams.get("apikey")).toBe("a&b");
@@ -161,7 +167,11 @@ test("reference RSS resolver turns Nyaa hashes into magnets and parses Torznab a
     label: "A & B 720p",
     source: { uri: "magnet:?xt=urn:btih:" + hash + "&dn=Test" },
   });
-  expect(result.options[1].source.kind).toBe("torrent");
+  expect(result.options.slice(1).map((option) => option.source)).toEqual([
+    { kind: "torrent", url: "https://localhost/5/download?apikey=test&id=4" },
+    { kind: "torrent", url: "https://files.test/2.torrent" },
+    { kind: "magnet", uri: "magnet:?xt=urn:btih:" + hash },
+  ]);
 });
 
 test("reference Kodik resolver requires a token and selects the episode once per dub", async () => {

@@ -178,3 +178,17 @@ test("verifies missing and cached bundles before creating any iframe", async () 
   await expect(resolveFromPlugin(record, request, AbortSignal.abort())).rejects.toThrow();
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+test("same-version permission changes take effect in the next broker", async () => {
+  const record: InstalledPluginRecord = {
+    ...plugin,
+    manifest: { ...plugin.manifest, permissions: { hosts: [] } },
+  };
+  const client = session(record);
+  expect((await client.rpc(url)).error).toContain("Host not permitted");
+  await expect(
+    client.finish([
+      { id: "1", label: "Video", source: { kind: "embed", url: "https://embed.test/1" } },
+    ]),
+  ).rejects.toThrow("Invalid playback");
+});

@@ -7,7 +7,7 @@ export type EmbedEvent =
   | { type: "episode"; episode: number }
   | { type: "error"; message: string };
 
-type Command =
+export type EmbedCommand =
   | { method: "change_episode"; episode: number; season?: number }
   | { method: "seek"; seconds: number }
   | { method: "play" | "pause" };
@@ -75,12 +75,17 @@ export function parseEmbedMessage(
   switch (data.type) {
     case "tsuki:embed:ready":
       return { type: "ready" };
+    case "tsuki:embed:pause":
+      return { type: "pause" };
     case "tsuki:embed:ended":
       return { type: "ended" };
     case "tsuki:embed:error":
       return {
         type: "error",
-        message: typeof data.message === "string" ? data.message : "Embed playback failed.",
+        message:
+          typeof data.message === "string" && data.message.trim()
+            ? data.message
+            : "Embed playback failed.",
       };
     case "tsuki:embed:time": {
       const positionSec = seconds(data.positionSec ?? data.currentTime);
@@ -96,7 +101,7 @@ export function parseEmbedMessage(
 export function sendCommand(
   iframe: Pick<HTMLIFrameElement, "contentWindow">,
   origin: string,
-  cmd: Command,
+  cmd: EmbedCommand,
   bridge: EmbedSource["bridge"] = "kodik",
 ) {
   if (!/^https?:\/\//.test(origin) || URL.parse(origin)?.origin !== origin) {
