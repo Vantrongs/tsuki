@@ -241,7 +241,8 @@ export class WebtorClient {
     if (format !== "vtt" && format !== "srt" && format !== "ass")
       throw new Error("Unsupported subtitle format for " + file.name);
     const language = file.path.match(/\.([a-z]{2,3})\.[^.]+$/i)?.[1] ?? "und";
-    const dir = file.path.split(/[\\/]/).at(-2);
+    const segments = file.path.split(/[\\/]/);
+    const dir = segments.slice(0, -1).join("/");
     return { url, language, label: dir ? dir + " · " + file.name : file.name, format };
   }
 }

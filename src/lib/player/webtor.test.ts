@@ -110,13 +110,13 @@ test.each(["vtt", "srt", "ass"])("exports an external %s file", async (format) =
   });
 });
 
-test("labels repeated subtitle names with their immediate language directory", async () => {
+test("labels repeated subtitle names with their full directory path", async () => {
   const client = new WebtorClient(config);
   mockFetch()
     .mockResolvedValueOnce(
       Response.json([
-        { id: 1, path: "English/03.srt" },
-        { id: 2, path: "French/03.srt" },
+        { id: 1, path: "English/Season 1/03.srt" },
+        { id: 2, path: "French/Season 1/03.srt" },
         { id: 3, path: "Season 1\\Spanish\\03.srt" },
       ]),
     )
@@ -126,9 +126,9 @@ test("labels repeated subtitle names with their immediate language directory", a
   const files = await client.listResourceFiles("r", signal);
   const tracks = await Promise.all(files.map((file) => client.exportSubtitle("r", file, signal)));
   expect(tracks.map((track) => track.label)).toEqual([
-    "English · 03.srt",
-    "French · 03.srt",
-    "Spanish · 03.srt",
+    "English/Season 1 · 03.srt",
+    "French/Season 1 · 03.srt",
+    "Season 1/Spanish · 03.srt",
   ]);
 });
 

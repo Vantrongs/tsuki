@@ -20,6 +20,7 @@ function stem(path: string) {
 const seasonRange =
   /(?:^|[^a-z0-9])(?:s\d+\s*[-–—~]\s*s\d+|seasons[ ._-]*\d+\s*[-–—~]\s*\d+|seasons?[ ._-]*\d+(?:\s*[-–—~]\s*seasons?[ ._-]*\d+|[-–—~]\d+))(?=$|[^a-z0-9])/gi;
 
+const extra = /(?:^|[^a-z0-9])(?:nc)?(?:op|ed|pv|ova)\d*(?:v\d+)?(?![a-z0-9])/;
 const patterns = [
   /(?:^|[^a-z0-9])s\d+[ ._-]*e(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)/,
   /(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]*(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)/,
@@ -30,9 +31,7 @@ const bareNumber = /(?:^|[ ._[(])(?<!\d\.)(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)(
 
 function episodeMatch(path: string) {
   const name = stem(path);
-  if (/(?:^|[^a-z0-9])(?:nc)?(?:op|ed|pv|ova)\d*(?:v\d+)?(?![a-z0-9])/.test(name)) {
-    return null;
-  }
+  if (extra.test(name)) return null;
   const clean = name
     .replace(seasonRange, " ")
     .replace(/\[[a-f\d]{8}\]|\b\d{3,4}x\d{3,4}\b|\b(?:19|20)\d{2}\b|\bseason[ ._-]*\d+\b/g, " ")
@@ -40,13 +39,14 @@ function episodeMatch(path: string) {
     .replace(/\b(?:x|h\.?)(?:264|265)\b|\b\d+[ -]?bit\b|\b\d{3,4}[pi]\b/g, " ");
   if (
     /(?:^|[^a-z0-9])(?:s\d+[ ._-]*e|episode|ep|e)[ ._-]*\d+[.,]\d|[-–—]\s*\d+[.,]\d/.test(clean) ||
-    /(?:^|[ ._[(])\d+[.,]\d+(?:v\d+)?(?=$|[ ._\])])/.test(clean)
+    /\[\d+[.,]\d+(?:v\d+)?\]/.test(clean)
   )
     return null;
   for (const [rank, pattern] of patterns.entries()) {
     const match = clean.match(pattern);
     if (match) return { episode: Number(match[1]), rank };
   }
+  if (/(?:^|[ ._[(])\d+[.,]\d+(?:v\d+)?(?=$|[ ._\])])/.test(clean)) return null;
   const last = [...clean.matchAll(bareNumber)].at(-1);
   return last ? { episode: Number(last[1]), rank: patterns.length } : null;
 }
@@ -130,8 +130,12 @@ export function matchingSubtitles(
     if (videoSeason !== null && subSeason !== null && videoSeason !== subSeason) return false;
     const sub = stem(path);
     if (sub === base) return true;
-    if (sub.startsWith(base + "."))
+    if (sub.startsWith(base + ".")) {
+      if (extra.test(sub) && !extra.test(base)) return false;
+      const subEpisode = extractEpisodeNumberFromFilename(path);
+      if (subEpisode !== null && subEpisode !== episode) return false;
       return !/^\d+(?:v\d+)?(?:[._\s-]|$)/i.test(sub.slice(base.length + 1));
+    }
     return episode !== null && episode === extractEpisodeNumberFromFilename(path);
   });
 }

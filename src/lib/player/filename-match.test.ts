@@ -21,6 +21,11 @@ test.each([
   ["Show 2 [01v2].mkv", 1],
   ["Mob Psycho 100 01.mkv", 1],
   ["[EMBER] Title S01E11 [1080p] [HEVC].mkv", 11],
+  ["2.5 Dimensional Seduction S01E01 [1080p].mkv", 1],
+  ["Show S01E01 [H.264][AAC 1.0].mkv", 1],
+  ["2.5 Dimensional Seduction Episode 02.mkv", 2],
+  ["2.5 Dimensional Seduction - 03.mkv", 3],
+  ["2.5 Dimensional Seduction [04].mkv", 4],
   ["[Group] Show - 12v2 (x265 10bit).mp4", 12],
   ["Season 5/E12.webm", 12],
   ["Show.EP12.en.ass", 12],
@@ -84,6 +89,7 @@ test.each([
   "Show 2 12,5v2.mkv",
   "Show 2 - 12.5.mkv",
   "[Group] Mob Psycho 100 [12.5].mkv",
+  "Show S01E12 [12.5].mkv",
   "Show 2 - 12.5.en.ass",
   "Show 2 S01E12.5.mkv",
   "Show 2 ep 12.5.mkv",
@@ -97,6 +103,18 @@ test.each([
   "12,5.mkv",
 ])("ignores fractional episode %s", (path) => {
   expect(extractEpisodeNumberFromFilename(path)).toBeNull();
+});
+
+test("a shared stem cannot attach episode subtitles to an unnumbered video", () => {
+  const subs = ["Show.en.srt", "Show.1080p.en.srt", "Show.10bit.en.srt"].map(file);
+  const others = ["Show.E02.en.srt", "Show.S01E01.en.ass", "Show.S01E01.NCOP.en.ass"].map(file);
+  expect(matchingSubtitles([...subs, ...others], file("Show.mkv"))).toEqual(subs);
+});
+
+test("extra sidecars only match the extra itself", () => {
+  const subs = ["Show.S01E01.NCOP.ass", "Show.S01E01.NCOP.en.ass"].map(file);
+  expect(matchingSubtitles(subs, file("Show.S01E01.mkv"))).toEqual([]);
+  expect(matchingSubtitles(subs, file("Show.S01E01.NCOP.mkv"))).toEqual(subs);
 });
 
 test("sidecar quality suffixes are distinct from fractional episodes", () => {
