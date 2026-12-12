@@ -40,9 +40,26 @@ function sourceFor(item, attrs, isNyaa) {
   if (url) return { kind: "torrent", url };
 }
 
+function searchTitles(titles) {
+  const latin = new Set();
+  const native = new Set();
+  for (const value of titles) {
+    const title = value
+      .replace(/[’‘]/g, "'")
+      .replace(/[“”]/g, '"')
+      .replace(/[:/\\|]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!title) continue;
+    if (/\p{Script=Latin}/u.test(title)) latin.add(title);
+    else native.add(title);
+  }
+  return latin.size ? latin : native;
+}
+
 export async function resolve(request, ctx) {
-  const title = request.catalog.titles.find((value) => value.trim());
-  if (!title) throw new Error("Missing anime title");
+  const titles = searchTitles(request.catalog.titles);
+  if (!titles.size) throw new Error("Missing anime title");
   const url = new URL(ctx.settings.endpoint || "https://nyaa.si/?page=rss&c=1_2");
   const isNyaa =
     url.hostname === "nyaa.si" ||
@@ -56,8 +73,17 @@ export async function resolve(request, ctx) {
     url.searchParams.set("t", "search");
     if (ctx.settings.apiKey) url.searchParams.set("apikey", ctx.settings.apiKey);
   }
-  url.searchParams.set("q", title + " " + String(request.episode).padStart(2, "0"));
-  const response = await ctx.fetch(url.href);
+  const episode = String(request.episode).padStart(2, "0");
+  for (const title of titles) {
+    url.searchParams.set("q", title + " " + episode);
+    const response = await ctx.fetch(url.href);
+    const results = await readFeed(response, isNyaa);
+    if (results.length) return results;
+  }
+  return [];
+}
+
+async function readFeed(response, isNyaa) {
   if (!response.ok) throw new Error("Feed request failed (HTTP " + response.status + ")");
   const xml = await response.text();
   if (!/<channel\b/i.test(xml) || /<error\b/i.test(xml)) throw new Error("Invalid RSS response");

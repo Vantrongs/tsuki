@@ -111,7 +111,7 @@ test("aborts or rejects unsafe inputs before download", async () => {
 
 const examples = new URL("../../../plugins/", import.meta.url);
 
-async function reference(id: string) {
+async function reference(id: string, titles = ["A & B"]) {
   const json = await Bun.file(new URL("catalog.json", examples)).json();
   spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(json));
   const { manifests, warnings } = await fetchCatalog(url, signal);
@@ -121,17 +121,24 @@ async function reference(id: string) {
   const moduleUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
   try {
     const { resolve } = await import(moduleUrl);
-    return async (settings: Record<string, string>, response: Response, episode = 3) => {
-      const catalog = { titles: ["A & B"], anilistId: 1, malId: 42 };
-      let target = "";
+    return async (
+      settings: Record<string, string>,
+      response: Response | Response[],
+      episode = 3,
+    ) => {
+      const catalog = { titles, anilistId: 1, malId: 42 };
+      const responses = Array.isArray(response) ? response : [response];
+      const urls: URL[] = [];
       const options = await resolve(
         { catalog, episode },
         {
           settings: { ...pluginSettings(entry), ...settings },
           fetch: async (url: string) => {
             expect(isHostPermitted(url, entry.permissions.hosts)).toBe(true);
-            target = url;
-            return response;
+            const next = responses[urls.length];
+            if (!next) throw new Error("Unexpected request to " + url);
+            urls.push(new URL(url));
+            return next;
           },
         },
       );
@@ -141,7 +148,8 @@ async function reference(id: string) {
           entry.permissions.embedOrigins ?? [],
           entry.capabilities,
         ),
-        url: new URL(target),
+        url: urls[0],
+        urls,
       };
     };
   } finally {
@@ -194,6 +202,49 @@ test.each([
     );
   },
 );
+
+test("Nyaa normalizes punctuation and tries Romaji after an empty feed", async () => {
+  const resolve = await reference("nyaa-torznab", [
+    "葬送のフリーレン",
+    "Frieren: Beyond Journey’s End",
+    "  Frieren / Beyond   Journey's End ",
+    "Sousou no Frieren",
+    "Frieren",
+  ]);
+  const { urls, options } = await resolve({}, [
+    new Response("<channel></channel>"),
+    new Response(`<channel><item><title>Sousou no Frieren 03</title>
+      <nyaa:infoHash>${"a".repeat(40)}</nyaa:infoHash></item></channel>`),
+  ]);
+  expect(urls.map((url) => url.searchParams.get("q"))).toEqual([
+    "Frieren Beyond Journey's End 03",
+    "Sousou no Frieren 03",
+  ]);
+  expect(options[0].label).toBe("Sousou no Frieren 03");
+});
+
+test.each([
+  [
+    [" ", ":|", "“Show”\\‘Part’", "別名", "Show"],
+    ["\"Show\" 'Part' 12", "Show 12"],
+  ],
+  [["葬送のフリーレン", " 葬送のフリーレン "], ["葬送のフリーレン 12"]],
+])(
+  "Nyaa returns no releases after exhausting the distinct titles in %p",
+  async (titles, queries) => {
+    const resolve = await reference("nyaa-torznab", titles);
+    const feeds = queries.map(() => new Response("<channel></channel>"));
+    const { urls, options } = await resolve({}, feeds, 12);
+    expect(urls.map((url) => url.searchParams.get("q"))).toEqual(queries);
+    expect(options).toEqual([]);
+  },
+);
+
+test("Nyaa propagates feed errors without trying another title", async () => {
+  const resolve = await reference("nyaa-torznab", ["Frieren", "Sousou no Frieren"]);
+  await expect(resolve({}, new Response(null, { status: 503 }))).rejects.toThrow("HTTP 503");
+  await expect(resolve({}, new Response("<error/>"))).rejects.toThrow("Invalid RSS response");
+});
 
 test("Nyaa preserves explicit magnets and falls back to HTTPS for missing hashes", async () => {
   const resolve = await reference("nyaa-torznab");

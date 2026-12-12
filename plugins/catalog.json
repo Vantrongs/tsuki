@@ -3,7 +3,7 @@
     "schemaVersion": 1,
     "id": "nyaa-torznab",
     "name": "Nyaa / Torznab",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "description": "Search Nyaa RSS or a Torznab indexer for torrents.",
     "authors": ["tsuki"],
     "languages": ["en", "ja"],
