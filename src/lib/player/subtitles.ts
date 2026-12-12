@@ -16,11 +16,12 @@ function timestamp(value: string) {
   };
 }
 
+function escapeVtt(text: string) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
 function cue(start: ReturnType<typeof timestamp>, end: ReturnType<typeof timestamp>, text: string) {
-  const payload = text
-    .trim()
-    .replace(/\n(?:[ \t]*\n)+/g, "\n")
-    .replaceAll("-->", "--&gt;");
+  const payload = text.trim().replace(/\n(?:[ \t]*\n)+/g, "\n");
   if (!payload) throw new Error("Empty subtitle cue.");
   return start.label + " --> " + end.label + "\n" + payload;
 }
@@ -36,38 +37,38 @@ export function srtToVtt(input: string) {
       if (/^\d+\s*$/.test(lines[0])) lines.shift();
       const timing = lines.shift()?.match(/^(\S+)\s*-->\s*(\S+)/);
       if (!timing) throw new Error("Invalid SRT cue.");
-      return cue(timestamp(timing[1]), timestamp(timing[2]), lines.join("\n"));
+      const text = escapeVtt(lines.join("\n")).replace(/&lt;(\/?[biu])&gt;/gi, "<$1>");
+      return cue(timestamp(timing[1]), timestamp(timing[2]), text);
     }),
   );
 }
 
-function assDialogueText(text: string) {
+function assDialogueText(text: string, wrapStyle: number) {
   let drawing = false;
   let visible = "";
   let offset = 0;
   while (offset < text.length) {
     const open = text.indexOf("{", offset);
     const close = open < 0 ? -1 : text.indexOf("}", open + 1);
-    if (close < 0) {
-      if (!drawing) visible += text.slice(offset);
-      break;
+    if (!drawing) {
+      visible += text
+        .slice(offset, close < 0 ? text.length : open)
+        .replaceAll("\\n", wrapStyle === 2 ? "\n" : " ");
     }
-    if (!drawing) visible += text.slice(offset, open);
+    if (close < 0) break;
     const block = text.slice(open + 1, close);
     let depth = 0;
-    for (const [tag, value] of block.matchAll(/[()]|\\p(?![a-zA-Z])(-?\d*)/g)) {
+    for (const [tag, drawingMode, wrap] of block.matchAll(/[()]|\\p(?![a-zA-Z])(-?\d*)|\\q(\d)/g)) {
       if (tag === "(") depth++;
       else if (tag === ")") depth = Math.max(0, depth - 1);
-      else if (!depth) drawing = Number(value) > 0;
+      else if (!depth) {
+        if (wrap !== undefined) wrapStyle = Number(wrap);
+        else drawing = Number(drawingMode) > 0;
+      }
     }
     offset = close + 1;
   }
-  return visible
-    .replace(/\\[Nn]/g, "\n")
-    .replace(/\\h/g, "\u00a0")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+  return escapeVtt(visible.replaceAll("\\N", "\n").replaceAll("\\h", "\u00a0"));
 }
 
 const defaultColumns = { start: 1, end: 2, text: 9 };
@@ -75,12 +76,18 @@ const defaultColumns = { start: 1, end: 2, text: 9 };
 export function assToVtt(input: string) {
   const cues: string[] = [];
   let section = "";
+  let wrapStyle = 0;
   let columns = defaultColumns;
   for (const line of input.split(/\r\n?|\n/)) {
     const header = /^\s*\[([^\]]+)\]\s*$/.exec(line);
     if (header) {
       section = header[1].toLowerCase();
       columns = defaultColumns;
+      continue;
+    }
+    if (section === "script info") {
+      const wrap = /^\s*WrapStyle:\s*(\d)\s*$/i.exec(line);
+      if (wrap) wrapStyle = Number(wrap[1]);
       continue;
     }
     if (section && section !== "events") continue;
@@ -109,7 +116,7 @@ export function assToVtt(input: string) {
     const start = timestamp(fields[columns.start]);
     const end = timestamp(fields[columns.end]);
     if (start.time >= end.time) continue;
-    const text = assDialogueText(line.slice(offset));
+    const text = assDialogueText(line.slice(offset), wrapStyle);
     if (text.trim()) cues.push(cue(start, end, text));
   }
   return webVtt(cues);

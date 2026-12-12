@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import "fake-indexeddb/auto";
+import { deleteDB } from "idb";
 import type { InstalledPluginRecord } from "@/types/plugin";
 import {
   getContinueWatchingPage,
   getEpisodeProgress,
   recordPlaybackProgress,
+  removeContinueWatching,
   installPlugin,
   listPlugins,
   updatePluginSettings,
@@ -12,6 +14,8 @@ import {
   setPluginEnabled,
   deletePlugin,
 } from "./db";
+
+afterEach(() => deleteDB("tsuki-v2"));
 
 const anime = {
   id: 8,
@@ -146,6 +150,18 @@ test("each history row compares the playback action time independently", async (
   expect(await current()).toMatchObject({ positionSec: 0, updatedAt: 400 });
   expect(await write(1, 25, 400)).toBe(true);
   expect(await getEpisodeProgress(anime.id, 1)).toMatchObject({ positionSec: 25, updatedAt: 400 });
+});
+
+test("removing history blocks delayed playback from any episode until a new action", async () => {
+  const before = Date.now() - 1;
+  await recordPlaybackProgress(anime, progress, before - 1);
+  await removeContinueWatching(anime.id);
+  for (const episode of [1, 2]) {
+    expect(await recordPlaybackProgress(anime, { ...progress, episode }, before)).toBe(true);
+    expect(await getContinueWatchingPage(1, 1)).toEqual({ entries: [], totalCount: 0 });
+  }
+  await recordPlaybackProgress(anime, { ...progress, episode: 3 }, Date.now() + 1);
+  expect((await getContinueWatchingPage(1, 1)).entries[0]).toMatchObject({ currentEpisode: 3 });
 });
 
 test("toggle and removal cannot affect a replacement installation", async () => {

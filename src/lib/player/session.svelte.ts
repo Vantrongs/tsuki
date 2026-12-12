@@ -21,10 +21,10 @@ import {
 import type { EmbedCommand, EmbedEvent } from "./embed-bridge";
 import { isPlayableVideo, matchingSubtitles, pickBestTorrentFile } from "./filename-match";
 import { toVttTrackUrl } from "./subtitles";
-import { WebtorClient, type WebtorFileItem } from "./webtor";
+import { WebtorClient, type WebtorConfig, type WebtorFileItem } from "./webtor";
 
 type Playable = Extract<PlaybackSource, { kind: "hls" | "mp4" | "embed" }>;
-interface Torrent {
+interface Torrent extends WebtorConfig {
   client: WebtorClient;
   resourceId: string;
   files: WebtorFileItem[];
@@ -138,8 +138,8 @@ export class PlayerSession {
 
   retry(input: string) {
     if (this.file) this.chooseFile(this.file);
+    else if (this.option && (this.plugin || this.#torrent)) this.select(this.option);
     else if (!this.plugin) this.direct(input);
-    else if (this.option) this.select(this.option);
     else this.resolve();
   }
 
@@ -178,6 +178,11 @@ export class PlayerSession {
     const torrent = this.#torrent;
     const option = this.option;
     if (!torrent || !option) return;
+    const { webtorBaseUrl, webtorApiKey } = settingsStore.settings;
+    if (webtorBaseUrl !== torrent.baseUrl || webtorApiKey !== torrent.apiKey) {
+      this.#start((signal) => this.#open(option, signal, file.path));
+      return;
+    }
     if (this.file === file && !this.error) {
       this.pickerOpen = false;
       return;
@@ -188,7 +193,7 @@ export class PlayerSession {
     });
   }
 
-  async #open(option: PlaybackOption, signal: AbortSignal) {
+  async #open(option: PlaybackOption, signal: AbortSignal, fileHint?: string) {
     this.option = option;
     const { source } = option;
     if (source.kind !== "magnet" && source.kind !== "torrent") {
@@ -196,13 +201,14 @@ export class PlayerSession {
     }
     this.loading = "Loading torrent files…";
     const { webtorBaseUrl, webtorApiKey } = settingsStore.settings;
-    const client = new WebtorClient({ baseUrl: webtorBaseUrl, apiKey: webtorApiKey });
+    const config = { baseUrl: webtorBaseUrl, apiKey: webtorApiKey };
+    const client = new WebtorClient(config);
     const { resourceId } = await client.createResource(source, signal);
     signal.throwIfAborted();
     const files = await client.listResourceFiles(resourceId, signal);
     signal.throwIfAborted();
-    const file = pickBestTorrentFile(files, this.episode, source.fileHint);
-    await this.#openFile({ client, resourceId, files }, file, signal);
+    const file = pickBestTorrentFile(files, this.episode, fileHint ?? source.fileHint);
+    await this.#openFile({ ...config, client, resourceId, files }, file, signal);
   }
 
   async #openFile(torrent: Torrent, file: WebtorFileItem | null, signal: AbortSignal) {
@@ -263,6 +269,9 @@ export class PlayerSession {
       },
       (anime, progress, recordedAt) => historyStore.recordProgress(anime, progress, recordedAt),
       this.onProgress,
+      (message) => {
+        historyStore.saveError = message;
+      },
     );
     this.#writer = writer;
     document.addEventListener(

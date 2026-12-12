@@ -18,7 +18,7 @@ function stem(path: string) {
 }
 
 const seasonRange =
-  /(?:^|[^a-z0-9])(?:s\d+\s*[-–—~]\s*s\d+|seasons?[ ._-]*\d+(?:\s*[-–—~]\s*seasons?[ ._-]*\d+|[-–—~]\d+))(?=$|[^a-z0-9])/gi;
+  /(?:^|[^a-z0-9])(?:s\d+\s*[-–—~]\s*s\d+|seasons[ ._-]*\d+\s*[-–—~]\s*\d+|seasons?[ ._-]*\d+(?:\s*[-–—~]\s*seasons?[ ._-]*\d+|[-–—~]\d+))(?=$|[^a-z0-9])/gi;
 
 const patterns = [
   /(?:^|[^a-z0-9])s\d+[ ._-]*e(\d{1,4})(?:v\d+)?(?![a-z0-9]|[.,]\d)/,
@@ -37,6 +37,8 @@ function episodeMatch(path: string) {
     .replace(/\[[a-f\d]{8}\]|\b\d{3,4}x\d{3,4}\b|\b(?:19|20)\d{2}\b|\bseason[ ._-]*\d+\b/g, " ")
     .replace(/(?:aac|ddp?|flac|ac3|\b)[257]\.[01](?:ch)?\b/g, " ")
     .replace(/\b(?:x|h\.?)(?:264|265)\b|\b\d+[ -]?bit\b|\b\d{3,4}[pi]\b/g, " ");
+  if (/(?:^|[^a-z0-9])(?:s\d+[ ._-]*e|episode|ep|e)[ ._-]*\d+[.,]\d|[-–—]\s*\d+[.,]\d/.test(clean))
+    return null;
   for (const [rank, pattern] of patterns.entries()) {
     const match = clean.match(pattern);
     if (match) return { episode: Number(match[1]), rank };
@@ -87,37 +89,38 @@ export function matchingSubtitles(
   video: WebtorFileItem,
   tracks: Pick<SubtitleTrack, "url">[] = [],
 ) {
-  const attached = new Map<string, { paths: string[]; count: number }>();
-  for (const { url } of tracks) {
-    const path = decodeURIComponent(new URL(url).pathname.split("/~vtt/")[0])
-      .replace(/^\/+/, "")
-      .toLowerCase();
-    const name = path.split("/").at(-1)!;
-    const group = attached.get(name) ?? { paths: [], count: 0 };
-    group.paths.push(path);
-    attached.set(name, group);
-  }
   const subtitles = files.filter(({ path }) => isSubtitleFile(path));
-  if (attached.size) {
-    for (const { path } of subtitles) {
-      const group = attached.get(path.split(/[\\/]/).at(-1)!.toLowerCase());
-      if (group) group.count++;
+  const attached = new Set<WebtorFileItem>();
+  if (tracks.length) {
+    const byName = new Map<string, { path: string; file: WebtorFileItem }[]>();
+    for (const file of subtitles) {
+      const path = file.path.replaceAll("\\", "/").replace(/^\/+/, "").toLowerCase();
+      const name = path.split("/").at(-1)!;
+      const group = byName.get(name) ?? [];
+      group.push({ path, file });
+      byName.set(name, group);
+    }
+    for (const { url } of tracks) {
+      const path = decodeURIComponent(new URL(url).pathname.split("/~vtt/")[0]).toLowerCase();
+      const group = byName.get(path.split("/").at(-1)!);
+      if (!group) continue;
+      let best = group.length === 1 ? group[0] : undefined;
+      for (const candidate of group) {
+        if (
+          (!best || candidate.path.length > best.path.length) &&
+          (path === candidate.path || path.endsWith("/" + candidate.path))
+        )
+          best = candidate;
+      }
+      if (best) attached.add(best.file);
     }
   }
   const base = stem(video.path);
   const episode = extractEpisodeNumberFromFilename(video.path);
   const videoSeason = season(video.path);
-  return subtitles.filter(({ path }) => {
-    if (attached.size) {
-      const candidate = path.replaceAll("\\", "/").replace(/^\/+/, "").toLowerCase();
-      const group = attached.get(candidate.split("/").at(-1)!);
-      if (
-        group &&
-        (group.count === 1 ||
-          group.paths.some((p) => p === candidate || p.endsWith("/" + candidate)))
-      )
-        return false;
-    }
+  return subtitles.filter((file) => {
+    if (attached.has(file)) return false;
+    const { path } = file;
     const subSeason = season(path);
     if (videoSeason !== null && subSeason !== null && videoSeason !== subSeason) return false;
     const sub = stem(path);

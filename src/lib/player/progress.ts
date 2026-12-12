@@ -13,9 +13,14 @@ const embedTolerance = 2;
 const embedSeekTimeoutMs = 3_000;
 const embedJitter = 0.5;
 
-function sample(positionSec: number, durationSec: number | null, ended = false): Progress {
+function sample(
+  positionSec: number,
+  durationSec: number | null,
+  ended = false,
+  recordedAt = Date.now(),
+): Progress {
   return {
-    recordedAt: Date.now(),
+    recordedAt,
     positionSec,
     durationSec,
     completed: ended || (!!durationSec && positionSec / durationSec >= completionRatio),
@@ -37,6 +42,7 @@ export async function awaitPendingProgressWrites(signal?: AbortSignal): Promise<
 export class ProgressWriter {
   #dirty: Progress | null = null;
   #disposed = false;
+  #retrying = false;
   #draining = false;
   #flushNow = false;
   #lastSave = performance.now();
@@ -52,11 +58,13 @@ export class ProgressWriter {
       recordedAt: number,
     ) => Promise<boolean>,
     private readonly onCommit?: (progress: Progress) => void,
+    private readonly onError?: (message: string) => void,
   ) {}
 
   record(progress: Progress, immediate: boolean) {
     if (this.#disposed) return;
     this.#dirty = progress;
+    this.#retrying = false;
     if (immediate) this.#flushNow = true;
     this.#maybeDrain();
   }
@@ -91,22 +99,22 @@ export class ProgressWriter {
     this.#draining = true;
     // Keep the entire drain (including disposal retries) inside one slot in the queue.
     pending = pending.then(async () => {
-      let retried = false;
       for (let batch: Progress | null = first; batch; batch = this.#takeBatch()) {
         try {
           const { recordedAt, ...progress } = batch;
           if (!(await this.save(this.anime(), { ...this.source, ...progress }, recordedAt)))
             continue;
         } catch (error) {
-          console.error("Could not save playback progress", error);
+          const message = "Could not save playback progress";
+          console.error(message, error);
           if (this.#dirty) continue;
-          if (!this.#disposed) {
-            this.#dirty = batch;
+          if (this.#disposed && this.#retrying) {
+            this.onError?.(message + ".");
             break;
           }
-          if (retried) break;
-          retried = true;
+          this.#retrying = true;
           this.#dirty = batch;
+          if (!this.#disposed) break;
           this.#flushNow = true;
           continue;
         }
@@ -198,7 +206,13 @@ type EmbedState =
   | { phase: "awaiting-ready"; target: number }
   | { phase: "awaiting-seek"; target: number; startedAt: number }
   | { phase: "at-restored"; baseline: number }
-  | { phase: "tracking"; lastPosition: number };
+  | {
+      phase: "tracking";
+      lastPosition: number;
+      lastDuration: number | null;
+      recordedAt: number;
+      ended: boolean;
+    };
 
 export class EmbedProgressGate {
   #state: EmbedState;
@@ -215,12 +229,35 @@ export class EmbedProgressGate {
         : { phase: "at-restored", baseline: 0 };
   }
 
+  #track(lastPosition: number, ended: boolean) {
+    const progress = sample(lastPosition, this.#durationSec, ended);
+    this.#state = {
+      phase: "tracking",
+      lastPosition,
+      lastDuration: this.#durationSec,
+      recordedAt: progress.recordedAt,
+      ended,
+    };
+    this.writer.record(progress, ended);
+  }
+
   handle(event: EmbedEvent, send: (command: EmbedCommand) => void) {
     const state = this.#state;
     if (event.type === "time" && event.durationSec !== undefined) {
       this.#durationSec = event.durationSec;
-      if (event.positionSec === undefined && state.phase === "tracking") {
-        this.writer.record(sample(state.lastPosition, this.#durationSec), false);
+      if (state.phase === "awaiting-seek" && event.durationSec > 0) {
+        state.target = Math.min(state.target, event.durationSec);
+      }
+      if (
+        state.phase === "tracking" &&
+        (event.positionSec === undefined || event.positionSec === state.lastPosition) &&
+        event.durationSec !== state.lastDuration
+      ) {
+        state.lastDuration = event.durationSec;
+        this.writer.record(
+          sample(state.lastPosition, state.lastDuration, state.ended, state.recordedAt),
+          false,
+        );
       }
     }
     if (event.type === "pause") return this.writer.flush();
@@ -231,7 +268,7 @@ export class EmbedProgressGate {
           : state.phase === "at-restored"
             ? state.baseline
             : 0;
-      this.writer.record(sample(this.#durationSec ?? last, this.#durationSec, true), true);
+      this.#track(this.#durationSec ?? last, true);
       return;
     }
     if (state.phase === "awaiting-ready") {
@@ -270,7 +307,6 @@ export class EmbedProgressGate {
         : position === state.lastPosition
     )
       return;
-    this.#state = { phase: "tracking", lastPosition: position };
-    this.writer.record(sample(position, this.#durationSec), false);
+    this.#track(position, false);
   }
 }

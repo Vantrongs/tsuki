@@ -252,20 +252,30 @@ function validSubtitles(input: unknown) {
   return true;
 }
 
-function validSource(value: unknown, origins: string[]) {
+function validSource(
+  value: unknown,
+  origins: string[],
+  declared: PluginManifestV1["capabilities"],
+) {
   if (!object(value)) return false;
   switch (value.kind) {
     case "magnet":
     case "torrent":
       return (
+        declared.includes("source:torrent") &&
         (value.fileHint === undefined || text(value.fileHint)) &&
         (value.kind === "magnet" ? validMagnet(value.uri) : https(value.url))
       );
     case "hls":
     case "mp4":
-      return https(value.url) && (value.subtitles === undefined || validSubtitles(value.subtitles));
+      return (
+        declared.includes("source:stream") &&
+        https(value.url) &&
+        (value.subtitles === undefined || validSubtitles(value.subtitles))
+      );
     case "embed":
       return (
+        declared.includes("source:embed") &&
         text(value.url) &&
         isHostPermitted(value.url, origins) &&
         (value.bridge === undefined ||
@@ -281,6 +291,7 @@ function validSource(value: unknown, origins: string[]) {
 export function validatePlaybackOptions(
   raw: unknown,
   allowedEmbedOrigins: string[],
+  declared: PluginManifestV1["capabilities"],
 ): PlaybackOption[] {
   if (!Array.isArray(raw)) throw new TypeError("Expected an array of playback options");
   const ids = new Set<string>();
@@ -298,7 +309,7 @@ export function validatePlaybackOptions(
           Number.isSafeInteger(item.seeders) &&
           item.seeders >= 0
         )) ||
-      !validSource(item.source, allowedEmbedOrigins)
+      !validSource(item.source, allowedEmbedOrigins, declared)
     ) {
       throw new TypeError("Invalid playback option");
     }

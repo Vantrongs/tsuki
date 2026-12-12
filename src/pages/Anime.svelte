@@ -9,7 +9,9 @@
   import { listAnimeProgress, onChange, type PlaybackProgress } from "@/lib/db";
   import { buildEpisodes } from "@/lib/episodes";
   import { normalizeError } from "@/lib/errors";
+  import { awaitPendingProgressWrites } from "@/lib/player/progress";
   import { router } from "@/lib/router.svelte";
+  import { historyStore } from "@/stores/history.svelte";
   import { pluginsStore } from "@/stores/plugins.svelte";
   import { settingsStore } from "@/stores/settings.svelte";
   import type { AnimeDetail } from "@/types/anime";
@@ -35,6 +37,8 @@
     const revision = ++progressRevision;
     refreshing++;
     try {
+      await awaitPendingProgressWrites();
+      if (revision !== progressRevision) return;
       const entries = await listAnimeProgress(id);
       if (revision !== progressRevision) return;
       progressFailure = "";
@@ -158,6 +162,7 @@
     onProgress={handleProgress}
   />
 
+  {#if historyStore.saveError}<p role="alert">{historyStore.saveError}</p>{/if}
   {#if progressFailure}<p role="alert">{progressFailure}</p>{/if}
   <EpisodeSelector
     {episodes}

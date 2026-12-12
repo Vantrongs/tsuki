@@ -6,6 +6,7 @@ import { StorageState } from "./storage-state.svelte";
 class HistoryStore extends StorageState {
   entries = $state.raw<ContinueWatchingEntry[]>([]);
   totalCount = $state(0);
+  saveError = $state("");
   page = $state(1);
   #pageSize?: number;
   #requestedPage = 1;
@@ -32,10 +33,11 @@ class HistoryStore extends StorageState {
     };
   }
 
-  recordProgress(anime: AnimeSummary, progress: db.PlaybackProgress, recordedAt: number) {
-    return this.mutate(db.recordPlaybackProgress(anime, progress, recordedAt), () =>
-      this.#refresh(),
-    );
+  async recordProgress(anime: AnimeSummary, progress: db.PlaybackProgress, recordedAt: number) {
+    const saved = await db.recordPlaybackProgress(anime, progress, recordedAt);
+    if (saved) this.saveError = "";
+    await this.#refresh();
+    return saved;
   }
 
   remove(animeId: number) {

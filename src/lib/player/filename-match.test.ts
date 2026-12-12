@@ -75,6 +75,11 @@ test("checks season directories before matching identical stems or episode numbe
 });
 
 test.each([
+  "Show 2 - 12.5.mkv",
+  "Show 2 - 12.5.en.ass",
+  "Show 2 S01E12.5.mkv",
+  "Show 2 ep 12.5.mkv",
+  "Show 2 Episode 12,5.mkv",
   "Episode 12.5.mkv",
   "Show - 12.5.mkv",
   "S01E12.5.mkv",
@@ -129,15 +134,19 @@ test("Webtor attached tracks match encoded, case-insensitive sidecar names befor
   ).toEqual([files[2]]);
 });
 
-test.each(["S01-S02", "S1-S3", "Season 1-2", "Seasons 1-2", "Season 1 - Season 2"])(
-  "ignores the range %s when selecting an episode and pairing subtitles",
-  (range) => {
-    const video = file("Show " + range + " - 07.mkv");
-    const track = file("S02/07.srt");
-    expect(extractEpisodeNumberFromFilename(video.path)).toBe(7);
-    expect(matchingSubtitles([track], video)).toEqual([track]);
-  },
-);
+test.each([
+  "S01-S02",
+  "S1-S3",
+  "Season 1-2",
+  "Seasons 1-2",
+  "Seasons 1 - 2",
+  "Season 1 - Season 2",
+])("ignores the range %s when selecting an episode and pairing subtitles", (range) => {
+  const video = file("Show " + range + " - 07.mkv");
+  const track = file("S02/07.srt");
+  expect(extractEpisodeNumberFromFilename(video.path)).toBe(7);
+  expect(matchingSubtitles([track], video)).toEqual([track]);
+});
 
 test.each(["S02", "Season 2"])("keeps the season in %s - 03", (season) => {
   const video = file("Show " + season + " - 03.mkv");
@@ -157,6 +166,12 @@ test("ties open the picker unless the hint or a higher-ranked match resolves the
   const exact = file("Show S02E03.mkv");
   expect(pickBestTorrentFile([...videos, exact], 3)).toBe(exact);
   expect(pickBestTorrentFile([exact, ...videos], 3)).toBe(exact);
+});
+
+test("attached tracks suppress only the longest matching path", () => {
+  const subs = ["03.srt", "English/03.srt"].map(file);
+  const tracks = [{ url: "https://webtor.test/English/03.srt/~vtt/03.vtt" }];
+  expect(matchingSubtitles(subs, file("03.mkv"), tracks)).toEqual([subs[0]]);
 });
 
 test("attached tracks suppress only the matching language path for a repeated basename", () => {

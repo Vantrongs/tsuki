@@ -11,6 +11,30 @@ test("SRT keeps multiline text, punctuation and cue boundaries", () => {
   );
 });
 
+test("SRT keeps simple formatting and escapes literal WebVTT markup", () => {
+  const text = "<b>2 < 3</b> and <i>5 > 4</i> & <hero> <u>&lt;</u>";
+  expect(srtToVtt("00:00:00,000 --> 00:00:01,000\n" + text)).toEndWith(
+    "\n<b>2 &lt; 3</b> and <i>5 &gt; 4</i> &amp; &lt;hero&gt; <u>&amp;lt;</u>\n",
+  );
+});
+
+test.each([
+  ["", "A B\nC"],
+  ["WrapStyle: 2", "A\nB\nC"],
+])("ASS soft and hard breaks respect script wrapping (%s)", (style, expected) => {
+  const input =
+    "[Script Info]\n" +
+    style +
+    "\n[Events]\n" +
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,A\\nB\\NC";
+  expect(assToVtt(input)).toEndWith("\n" + expected + "\n");
+});
+
+test("ASS inline wrap overrides apply only to subsequent text in this dialogue", () => {
+  const input = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,A\\nB{\\q2}\\nC{\\q0}\\nD\\NE";
+  expect(assToVtt(input)).toEndWith("\nA B\nC D\nE\n");
+});
+
 test("ASS removes overrides, keeps dialogue commas and converts centiseconds and line breaks", () => {
   expect(
     assToVtt(String.raw`[Events]

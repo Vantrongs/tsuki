@@ -12,7 +12,7 @@ export function createPluginBroker(
   proxyUrl = "",
   timeoutMs = resolutionTimeoutMs,
 ) {
-  const { permissions } = plugin.manifest;
+  const { permissions, capabilities } = plugin.manifest;
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, caller]);
   const timer = setTimeout(() => {
@@ -64,7 +64,9 @@ export function createPluginBroker(
         try {
           if (data?.type === "error") throw new Error(String(data.error));
           if (data?.type === "result") {
-            resolve(validatePlaybackOptions(data.options, permissions.embedOrigins ?? []));
+            resolve(
+              validatePlaybackOptions(data.options, permissions.embedOrigins ?? [], capabilities),
+            );
             return;
           }
           if (data?.type !== "fetch" || !Number.isSafeInteger(data.id)) {

@@ -11,6 +11,7 @@ interface TsukiDB extends DBSchema {
     value: ContinueWatchingEntry;
     indexes: { "by-updated": number };
   };
+  continueWatchingDeletions: { key: number; value: { animeId: number; deletedAt: number } };
   episodeProgress: {
     key: [number, number];
     value: EpisodeProgress;
@@ -29,6 +30,7 @@ function database() {
         "by-updated",
         "updatedAt",
       );
+      db.createObjectStore("continueWatchingDeletions", { keyPath: "animeId" });
       db.createObjectStore("episodeProgress", { keyPath: ["animeId", "episode"] }).createIndex(
         "by-anime",
         "animeId",
@@ -103,12 +105,21 @@ export async function recordPlaybackProgress(
     throw new RangeError("Playback times must be finite and non-negative");
   }
 
-  const tx = (await database()).transaction(["episodeProgress", "continueWatching"], "readwrite");
+  const tx = (await database()).transaction(
+    ["episodeProgress", "continueWatching", "continueWatchingDeletions"],
+    "readwrite",
+  );
   const episodes = tx.objectStore("episodeProgress");
   const history = tx.objectStore("continueWatching");
-  const [ep, cw] = await Promise.all([episodes.get([anime.id, episode]), history.get(anime.id)]);
+  const deletions = tx.objectStore("continueWatchingDeletions");
+  const [ep, cw, deletion] = await Promise.all([
+    episodes.get([anime.id, episode]),
+    history.get(anime.id),
+    deletions.get(anime.id),
+  ]);
   const updateEpisode = !ep || recordedAt >= ep.updatedAt;
-  const updateHistory = !cw || recordedAt >= cw.updatedAt;
+  const updateHistory =
+    (!cw || recordedAt >= cw.updatedAt) && (!deletion || recordedAt >= deletion.deletedAt);
   const entry: ContinueWatchingEntry = {
     animeId: anime.id,
     idMal: anime.idMal,
@@ -126,7 +137,10 @@ export async function recordPlaybackProgress(
   try {
     if (updateEpisode)
       writes.push(episodes.put({ ...progress, animeId: anime.id, updatedAt: recordedAt }));
-    if (updateHistory) writes.push(history.put(entry));
+    if (updateHistory) {
+      writes.push(history.put(entry));
+      if (deletion) writes.push(deletions.delete(anime.id));
+    }
   } catch (error) {
     // A synchronous clone failure does not abort already queued requests.
     tx.abort();
@@ -167,7 +181,15 @@ export async function getContinueWatchingPage(page: number, pageSize: number) {
 }
 
 export async function removeContinueWatching(animeId: number) {
-  await (await database()).delete("continueWatching", animeId);
+  const tx = (await database()).transaction(
+    ["continueWatching", "continueWatchingDeletions"],
+    "readwrite",
+  );
+  await Promise.all([
+    tx.objectStore("continueWatching").delete(animeId),
+    tx.objectStore("continueWatchingDeletions").put({ animeId, deletedAt: Date.now() }),
+    tx.done,
+  ]);
   notify("history");
 }
 

@@ -123,6 +123,25 @@ test("applies an optional proxy only after checking the original host", async ()
   await direct.finish();
 });
 
+test("rejects mixed results outside each single-capability manifest", async () => {
+  const sources = {
+    "source:embed": { kind: "embed", url: "https://embed.test/1" },
+    "source:stream": { kind: "mp4", url },
+    "source:torrent": { kind: "torrent", url },
+  } as const;
+  for (const capability of ["source:embed", "source:stream", "source:torrent"] as const) {
+    const record = { ...plugin, manifest: { ...plugin.manifest, capabilities: [capability] } };
+    const allowed = { id: "1", label: "Allowed", source: sources[capability] };
+    expect(await session(record).finish([allowed])).toEqual([allowed]);
+    for (const source of Object.values(sources)) {
+      if (source !== allowed.source)
+        await expect(
+          session(record).finish([allowed, { id: "2", label: "Other", source }]),
+        ).rejects.toThrow("Invalid playback");
+    }
+  }
+});
+
 test("rejects invalid results and worker errors", async () => {
   await expect(
     session().finish([

@@ -59,6 +59,7 @@
 <section class="mt-10">
   {#if !query.trim()}
     <h2 class="text-xl font-semibold tracking-tight">Continue Watching</h2>
+    {#if historyStore.saveError}<p role="alert">{historyStore.saveError}</p>{/if}
     {#if historyStore.error}
       <div role="alert" class="mt-4">
         <p>{historyStore.error}</p>

@@ -27,12 +27,12 @@ function sourceFor(item, attrs, isNyaa) {
   const enclosure = item.match(/<enclosure\b[^>]*>/i)?.[0] ?? "";
   const download = attribute(enclosure, "url");
   const link = tag(item, "link");
+  const url = [download, link].find((url) => /^https:\/\//i.test(url));
+  if (!isNyaa && url) return { kind: "torrent", url };
+
   const links = [attrs.get("magneturl"), link, download, tag(item, "guid")];
   const magnet = links.find((link) => /^magnet:\?/i.test(link));
   if (magnet) return { kind: "magnet", uri: magnet };
-
-  const url = [download, link].find((url) => /^https:\/\//i.test(url));
-  if (!isNyaa && url) return { kind: "torrent", url };
   const hash = attrs.get("infohash") || tag(item, "nyaa:infoHash");
   if (/^(?:[a-f0-9]{40}|[a-z2-7]{32})$/i.test(hash)) {
     return { kind: "magnet", uri: "magnet:?xt=urn:btih:" + hash };

@@ -308,14 +308,14 @@ test("automatic restore and disposal leave another tab's progress alone, user se
   expect(await position()).toBe(0);
 });
 
-async function failSeek(page: Page, time: number) {
-  await page.evaluate(() => {
+async function failSeek(page: Page, time: number, failures = 1) {
+  await page.evaluate((remaining) => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function () {
-      IDBObjectStore.prototype.put = put;
+      if (--remaining === 0) IDBObjectStore.prototype.put = put;
       throw new Error("Write refused");
     };
-  });
+  }, failures);
   const logged = page.waitForEvent("console", (message) =>
     message.text().includes("Could not save playback progress"),
   );
@@ -333,6 +333,58 @@ test("a failed progress write stays unrecorded and retries on disposal", async (
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
+test("a failed disposal retry alerts until the next successful playback save", async ({ page }) => {
+  await openStream(page);
+  await failSeek(page, 45, 2);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("button", { name: "Load stream" }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Could not save playback progress");
+  await expect(alert).toBeVisible();
+  await expect(page.getByText("Playback recorded")).toHaveCount(0);
+  await page.locator("video").evaluate((video) => {
+    Object.defineProperties(video, { readyState: { value: 1 }, currentTime: { value: 30 } });
+    video.dispatchEvent(new Event("seeked"));
+  });
+  await expect(page.getByText("Playback recorded")).toBeAttached();
+  await expect(alert).toHaveCount(0);
+});
+
+test("remounting the episode list waits for a queued disposal write", async ({ page }) => {
+  const db = await historyDatabase(page);
+  await openStream(page);
+  await page.locator("video").evaluate((video: HTMLVideoElement) => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args);
+      IDBObjectStore.prototype.put = put;
+      request.addEventListener(
+        "success",
+        (event) => {
+          event.stopImmediatePropagation();
+          window.addEventListener("release", () => request.dispatchEvent(new Event("success")), {
+            once: true,
+          });
+          document.title = "Save held";
+        },
+        { once: true },
+      );
+      return request;
+    };
+    video.dispatchEvent(new Event("seeked"));
+    video.currentTime = 45;
+  });
+  await expect(page).toHaveTitle("Save held");
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.getByLabel("Search anime")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("region", { name: "Episodes" })).toBeVisible();
+  expect(await savedPosition(db)).toBe(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("release")));
+  await expect.poll(() => savedPosition(db)).toBe(45);
+  await expect(page.locator('[aria-current="true"]').getByText("Playback recorded")).toBeAttached();
+});
+
 test("detail and unrelated plugin updates keep the video and converted tracks alive", async ({
   page,
   context,
@@ -341,7 +393,9 @@ test("detail and unrelated plugin updates keep the video and converted tracks al
   await mockAniList(page, new Promise<void>((resolve) => (finish = resolve)));
   await page.route("https://video.test/sample.mp4", () => {});
   await page.route("https://video.test/sub.srt", (route) =>
-    route.fulfill({ body: "1\n00:00:00,000 --> 00:00:01,000\nHello --> there" }),
+    route.fulfill({
+      body: "1\n00:00:00,000 --> 00:00:01,000\n<i>Hello</i> --> there, 2 < 3 and 5 > 4, <hero> & friends",
+    }),
   );
   await page.route("https://video.test/sub.ass", (route) =>
     route.fulfill({
@@ -382,7 +436,7 @@ Dialogue: 0,0:00:02.30,0:00:04.45,Default,,0,0,0,,World{\p1}m 0 0{\bord2}l 1 1{\
         ),
       ),
     )
-    .toEqual([["Hello --> there"], ["World\ncontinued"]]);
+    .toEqual([["Hello --> there, 2 < 3 and 5 > 4, <hero> & friends"], ["World\ncontinued"]]);
   const urls = await page
     .locator("track")
     .evaluateAll((tracks: HTMLTrackElement[]) => tracks.map((t) => t.src));
@@ -448,6 +502,62 @@ test("returning to a previously saved time retries after a superseded write", as
   await page.getByRole("link", { name: "Home", exact: true }).click();
   await expect(page.locator("article")).toContainText("25% watched");
 });
+
+for (const action of ["Retry", "Choose file"]) {
+  test(
+    action + " reopens a torrent using Webtor settings changed in another tab",
+    async ({ page, context }) => {
+      await mockAniList(page);
+      const other = await context.newPage();
+      await other.goto("/#/settings");
+      const endpoint = other.getByLabel("Webtor base URL");
+      await endpoint.fill("https://old.test");
+      await endpoint.blur();
+      const requests: string[][] = [];
+      await page.route("https://*.test/api/v1/resource**", (route) => {
+        const request = route.request();
+        const { hostname, pathname } = new URL(request.url());
+        const changed = hostname === "new.test";
+        if (changed) requests.push([pathname, request.headers().authorization]);
+        if (pathname.endsWith("/resource"))
+          return route.fulfill({ json: { id: changed ? "new" : "old" } });
+        if (pathname.endsWith("/list"))
+          return route.fulfill({
+            json: [
+              { path: "A/01.mkv", id: 1 },
+              { path: "B/01.mkv", id: changed ? 3 : 2 },
+            ],
+          });
+        if (!changed) return route.fulfill({ status: 403 });
+        return route.fulfill({ json: { url: "/play.m3u8" } });
+      });
+      await page.route("https://new.test/play.m3u8", () => {});
+      await page.goto("/#/anime/21");
+      await page.getByLabel("Magnet or stream URL").fill("magnet:?xt=urn:btih:" + "a".repeat(40));
+      await page.getByRole("button", { name: "Load stream" }).click();
+      const choice = page.getByRole("dialog").getByText("B/01.mkv");
+      await expect(choice).toBeVisible();
+      if (action === "Retry") {
+        await choice.click();
+        await expect(page.getByRole("alert")).toContainText("Webtor denied access");
+      }
+      await endpoint.fill("https://new.test");
+      await other.getByLabel("Webtor API key").fill("updated");
+      await other.getByLabel("Webtor API key").blur();
+      // The theme change confirms that the player tab received the preceding settings edits.
+      await other.getByRole("combobox", { name: "Theme" }).selectOption("dark");
+      await expect(page.locator("html")).toHaveClass(/dark/);
+      if (action === "Retry") await page.getByRole("button", { name: "Retry" }).click();
+      else await choice.click();
+      await expect(page.locator("video")).toBeVisible();
+      expect(requests).toEqual([
+        ["/api/v1/resource", "Bearer updated"],
+        ["/api/v1/resource/new/list", "Bearer updated"],
+        ["/api/v1/resource/new/export/3", "Bearer updated"],
+      ]);
+    },
+  );
+}
 
 test("native-only HLS receives Webtor VTT, SRT and ASS sidecars from the same season", async ({
   page,

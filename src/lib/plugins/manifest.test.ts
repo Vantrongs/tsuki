@@ -143,7 +143,13 @@ const embed = "https://embed.test";
 const uri = "magnet:?xt=urn:btih:" + "a".repeat(40);
 const item: PlaybackOption = { id: "1", label: "Episode", source: { kind: "magnet", uri } };
 
-test("accepts each structured playback source", () => {
+const allCapabilities: PluginManifestV1["capabilities"] = [
+  "source:torrent",
+  "source:embed",
+  "source:stream",
+];
+
+test("accepts each structured playback source only with its declared capability", () => {
   const options: PlaybackOption[] = [
     item,
     { ...item, id: "2", source: { kind: "torrent", url: "https://files.test/a.torrent" } },
@@ -161,7 +167,19 @@ test("accepts each structured playback source", () => {
       },
     },
   ];
-  expect(validatePlaybackOptions(options, [embed])).toEqual(options);
+  expect(validatePlaybackOptions(options, [embed], allCapabilities)).toEqual(options);
+  for (const [capability, allowed] of [
+    ["source:torrent", options.slice(0, 2)],
+    ["source:embed", options.slice(2, 3)],
+    ["source:stream", options.slice(3)],
+  ] as const) {
+    expect(validatePlaybackOptions(allowed, [embed], [capability])).toEqual(allowed);
+    for (const option of options) {
+      if (allowed.includes(option)) continue;
+      expect(() => validatePlaybackOptions([option], [embed], [capability])).toThrow();
+      expect(() => validatePlaybackOptions([...allowed, option], [embed], [capability])).toThrow();
+    }
+  }
 });
 
 test("fails the entire result for malformed metadata, URLs or subtitle tracks", () => {
@@ -174,7 +192,7 @@ test("fails the entire result for malformed metadata, URLs or subtitle tracks", 
     [{ ...item, seeders: -1 }],
     [{ ...item, label: {} }],
   ]) {
-    expect(() => validatePlaybackOptions(raw, [embed])).toThrow();
+    expect(() => validatePlaybackOptions(raw, [embed], allCapabilities)).toThrow();
   }
   for (const source of [
     { kind: "embed", url: embed + ".evil.com" },
@@ -188,7 +206,9 @@ test("fails the entire result for malformed metadata, URLs or subtitle tracks", 
     { kind: "hls", url: embed, subtitles: Array.from({ length: 2 }) },
     { kind: "hls", url: embed, subtitles: [{ url: "javascript:x" }] },
   ]) {
-    expect(() => validatePlaybackOptions([{ ...item, source }], [embed])).toThrow();
+    expect(() =>
+      validatePlaybackOptions([{ ...item, source }], [embed], allCapabilities),
+    ).toThrow();
   }
 });
 

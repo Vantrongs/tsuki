@@ -121,7 +121,11 @@ async function reference(id: string) {
         },
       );
       return {
-        options: validatePlaybackOptions(options, entry.permissions.embedOrigins ?? []),
+        options: validatePlaybackOptions(
+          options,
+          entry.permissions.embedOrigins ?? [],
+          entry.capabilities,
+        ),
         url: new URL(target),
       };
     };
@@ -189,14 +193,28 @@ test("Nyaa preserves explicit magnets and falls back to HTTPS for missing hashes
   ]);
 });
 
-test("private Torznab prefers explicit magnets, then HTTPS downloads, then hashes", async () => {
+test("mixed feeds prefer downloads on Torznab and explicit magnets on Nyaa", async () => {
+  const resolve = await reference("nyaa-torznab");
+  const uri = "magnet:?xt=urn:btih:" + "b".repeat(40);
+  const url = "https://files.test/private.torrent";
+  const xml = `<channel><item><title>Show</title>
+    <enclosure url="${url}" />
+    <torznab:attr name="magneturl" value="${uri}" />
+    <torznab:attr name="infohash" value="${"a".repeat(40)}" /></item></channel>`;
+  const torznab = await resolve({ endpoint: "https://localhost/torznab" }, new Response(xml));
+  const nyaa = await resolve({}, new Response(xml));
+  expect(torznab.options[0].source).toEqual({ kind: "torrent", url });
+  expect(nyaa.options[0].source).toEqual({ kind: "magnet", uri });
+});
+
+test("private Torznab prefers HTTPS downloads, then explicit magnets, then hashes", async () => {
   const resolve = await reference("nyaa-torznab");
   const hash = "a".repeat(40);
   const result = await resolve(
     { endpoint: "https://localhost/torznab", apiKey: "a&b" },
     new Response(`<rss><channel>
       <item><title>A &amp; B 720p</title><torznab:attr name="seeders" value="0" />
-      <enclosure url="https://files.test/other.torrent" />
+      <torznab:attr name="infohash" value="${"b".repeat(40)}" />
       <torznab:attr value="magnet:?xt=urn:btih:${hash}&amp;dn=Test" name="magneturl" /></item>
       <item><title>Private</title><link>https://files.test/1.torrent</link>
         <enclosure url="https://localhost/5/download?apikey=test&amp;id=4" />
